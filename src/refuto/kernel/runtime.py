@@ -80,8 +80,8 @@ def _tail(text: str) -> str:
     return text if len(text) <= _DETAIL else "…" + text[-_DETAIL:]
 
 
-def _check_sandbox(runtime: Runtime, kind: SandboxKind, toolchain_dir: Path | None) -> None:
-    """Run `lean --version` (or only `echo`, without a toolchain) through the packaged script in `kind`."""
+def probe_sandbox(runtime: Runtime, kind: SandboxKind, toolchain_dir: Path | None, *, lake: bool = False) -> str:
+    """Start a real job and return its version output. Artifact-only audits do not need Lake."""
     env = runtime.environment(kind)
     tool: Prerequisite = "bubblewrap" if kind == "bwrap" else "docker"
     executable = "bwrap" if kind == "bwrap" else "docker"
@@ -96,7 +96,12 @@ def _check_sandbox(runtime: Runtime, kind: SandboxKind, toolchain_dir: Path | No
                                       f"scripts/stage0-container.sh build, name another with REFUTO_STAGE0_IMAGE, "
                                       f"or set REFUTO_STAGE0_RUNTIME=bwrap ({_tail(found.stderr)})")
     mounts = [f"ro:{toolchain_dir}:/toolchain"] if toolchain_dir is not None else []
-    probe = f"echo {STARTED}" + ("; exec /toolchain/bin/lean --version" if toolchain_dir is not None else "")
+    probe = f"echo {STARTED}"
+    if toolchain_dir is not None:
+        if lake:
+            probe += "; /toolchain/bin/lean --version && exec /toolchain/bin/lake --version"
+        else:
+            probe += "; exec /toolchain/bin/lean --version"
     got = subprocess.run([*sandbox_command(), "none", "/", *mounts, "--", "bash", "-c", probe], env=env,
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PREFLIGHT_TIMEOUT,
                          check=False)
@@ -105,11 +110,13 @@ def _check_sandbox(runtime: Runtime, kind: SandboxKind, toolchain_dir: Path | No
         raise PrerequisiteMissing(tool, f"the {kind} sandbox did not start a command (exit status {got.returncode}): "
                                   f"{_tail(got.stderr + got.stdout)}")
     if toolchain_dir is not None and (got.returncode != 0 or not rest.startswith("Lean (version ")):
-        raise PrerequisiteMissing("lean-toolchain", f"{toolchain_dir}/bin/lean did not run in the {kind} sandbox "
+        program = "lake" if lake and rest.startswith("Lean (version ") else "lean"
+        raise PrerequisiteMissing("lean-toolchain", f"{toolchain_dir}/bin/{program} did not run in the {kind} sandbox "
                                   f"(exit status {got.returncode}): {_tail(got.stderr + rest)}")
     if got.returncode != 0:
         raise PrerequisiteMissing(tool, f"the {kind} sandbox exited with status {got.returncode}: "
                                   f"{_tail(got.stderr + rest)}")
+    return rest.strip()
 
 
 def check(runtime: Runtime, toolchain: str | None = None) -> None:
@@ -131,4 +138,4 @@ def check(runtime: Runtime, toolchain: str | None = None) -> None:
                                       f"run `elan toolchain install {toolchain}`")
     kinds: list[SandboxKind] = ["bwrap"] if runtime.sandbox == "bwrap" else [runtime.sandbox, "bwrap"]
     for kind in kinds:
-        _check_sandbox(runtime, kind, toolchain_dir)
+        probe_sandbox(runtime, kind, toolchain_dir)

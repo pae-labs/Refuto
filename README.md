@@ -16,12 +16,27 @@ Lean checks the evidence. A finding about the manuscript still depends on the ac
 
 Use Linux, Python 3.14 or newer, [uv](https://docs.astral.sh/uv/), Git, Bash, bubblewrap and [elan](https://github.com/leanprover/elan). Install the Lean toolchain named in your project's `lean-toolchain` file. The included example uses Lean 4.34.1 and requires no Mathlib checkout.
 
-From the root of this repository, run
+Check the example's prerequisites from the repository root before installing Refuto.
+
+```bash
+export REFUTO_STAGE0_RUNTIME=bwrap
+scripts/check-toolchain.sh
+```
+
+To check another Lake project, pass its root. Add `--agent` only if you plan to use an agent.
+
+```bash
+scripts/check-toolchain.sh /path/to/project
+scripts/check-toolchain.sh /path/to/project --agent codex
+```
+
+The script uses an isolated uv environment and may download locked Python dependencies. It reads the project's `lean-toolchain`, runs Lean and Lake inside each required sandbox, and checks the work directory. It does not build the project or install toolchains. Exit 0 means the required checks passed. Warnings identify optional or setup tools. See [toolchain diagnostics](docs/pipeline-en.md#toolchain-diagnostics) for details.
+
+Install Refuto in the checkout with
 
 ```bash
 uv sync --locked
 source .venv/bin/activate
-export REFUTO_STAGE0_RUNTIME=bwrap
 refuto --help
 ```
 

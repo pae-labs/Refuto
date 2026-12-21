@@ -78,3 +78,16 @@ def test_omp_slash_version_format_is_pinned_and_stored(installed: Path) -> None:
     assert cli.version == f"omp/{binaries.PIN['omp']}" and cli.companion is None
     binaries._load.cache_clear()
     assert stored_cli("omp") == cli
+
+
+def test_diagnostic_checks_the_pin_without_copying_the_cli(installed: Path, tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    _install(installed, "codex", f"codex-cli {binaries.PIN['codex']}")
+    with pytest.raises(CliError, match="must include codex-code-mode-host"):
+        binaries.check_cli("codex", work)
+    _install(installed, "codex-code-mode-host", "host")
+    version = binaries.check_cli("codex", work)
+    assert binaries.PIN["codex"] in version and not work.exists()
+    stored_cli("codex")
+    _install(installed, "codex", "codex-cli 99.0.0")
+    assert binaries.check_cli("codex", work) == version

@@ -71,16 +71,22 @@ def _require_pin(adapter: AdapterName, executable: Path, store: Path) -> str:
     return version
 
 
-def _store(adapter: AdapterName, store: Path) -> None:
-    """Copy the pinned CLI on PATH into `store`. Another process may do the same at once; the first one wins."""
+def _installed(adapter: AdapterName, store: Path) -> tuple[Path, str]:
     names = FILES[adapter]
     found = shutil.which(names[0])
     if found is None:
         raise CliError(f"{names[0]} is not installed; {adapter} needs version {PIN[adapter]}")
     installed = Path(found).resolve()
-    _require_pin(adapter, installed, store)
+    version = _require_pin(adapter, installed, store)
     if missing := [name for name in names[1:] if not installed.with_name(name).is_file()]:
         raise CliError(f"the {adapter} installation at {installed.parent} must include {', '.join(missing)}")
+    return installed, version
+
+
+def _store(adapter: AdapterName, store: Path) -> None:
+    """Copy the pinned CLI on PATH into `store`. Another process may do the same at once; the first one wins."""
+    names = FILES[adapter]
+    installed, _ = _installed(adapter, store)
     store.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=f".{store.name}-", dir=store.parent) as scratch:
         copy = Path(scratch) / "copy"
@@ -114,7 +120,19 @@ def _load(adapter: AdapterName, store: Path) -> StoredCli:
                      version=manifest.version, sha256=manifest.sha256[names[0]])
 
 
+def _store_path(adapter: AdapterName, work: Path) -> Path:
+    return work / "agent-cli" / f"{adapter}-{PIN[adapter]}"
+
+
+def check_cli(adapter: AdapterName, work: Path) -> str:
+    """Check the stored copy or the installation on PATH without populating the store."""
+    store = _store_path(adapter, work)
+    if store.exists():
+        return _load(adapter, store).version
+    return _installed(adapter, store)[1]
+
+
 def stored_cli(adapter: AdapterName, work: Path | None = None) -> StoredCli:
     """The copy of the pinned CLI in the work directory (`default_work()` unless given), made from PATH if there is
     none. Its files are checked against their recorded digests once per process."""
-    return _load(adapter, (default_work() if work is None else work) / "agent-cli" / f"{adapter}-{PIN[adapter]}")
+    return _load(adapter, _store_path(adapter, work or default_work()))

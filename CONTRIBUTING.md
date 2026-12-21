@@ -4,7 +4,7 @@ Run the checks from the repository root with Python 3.14 and uv.
 
 ```bash
 uv sync --locked
-uv run ruff check src tests
+uv run ruff check src tests scripts/check_toolchain.py
 uv run mypy
 uv run python -m pytest -q tests -rs
 ```

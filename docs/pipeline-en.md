@@ -2,6 +2,18 @@
 
 The [minimal example](../tests/fixtures/lake/minimal) shows what Refuto can establish even when every theorem compiles. Its proof that `n * (n + 1)` is even relies on `n % 2 ≤ 1` as the definition of evenness. The test shows that this predicate holds for every natural number. A reference supplies a separate claim that 3 should fail the predicate.
 
+## Toolchain diagnostics
+
+Run `scripts/check-toolchain.sh [PROJECT]` from the checkout. The default is the bundled minimal Lake project. The launcher uses the checkout's Python version and lockfile in a temporary uv environment. It can populate the uv cache. Set `UV_OFFLINE=1` to use only cached dependencies. If Python is missing, run `uv python install 3.14`.
+
+- The project needs a Lake file and a single-line `lean-toolchain`. The checker uses the binaries under `$ELAN_HOME/toolchains` (default `~/.elan/toolchains`). For a release pin such as `leanprover/lean4:v4.34.1`, Lean must report that exact release. A named toolchain must provide Lean 4. The checker compares Lake's reported Lean version when available.
+- Bubblewrap must start a sandbox even when `REFUTO_STAGE0_RUNTIME=docker`. Docker mode also needs the image in `REFUTO_STAGE0_IMAGE` (default `refuto-stage0:base`). Use `scripts/stage0-container.sh build` or select `REFUTO_STAGE0_RUNTIME=bwrap`.
+- The checker creates the work directory if necessary and tests a temporary write. Set `REFUTO_STAGE0_WORK` to override the default cache directory. If set, `REFUTO_LAKE_CACHE` must name an existing directory.
+- GNU sed with `--sandbox` is needed for definition edits. Parallel workers use `taskset`. The elan launcher is useful for installing toolchains and running `lake build` from your shell. Missing setup or optional tools produce warnings.
+- `--agent codex`, `--agent claude-code` or `--agent omp` also checks the [pinned executable](../src/refuto/search/agent/binaries.py) in the work directory or on PATH. This check does not copy the CLI, verify account access or start a model session.
+
+A failed prerequisite returns exit 1. Bad command arguments return exit 2. After a successful check, run `lake build` and then `refuto test PROJECT --dry-run` to verify the build and target selection.
+
 ## Plan an audit
 
 Build the target with Lake before starting Refuto. Keep the project unchanged during the run. A test accepts a Lake root, a Lean source file in the project, or a directory of compiled modules with an explicit toolchain. Supply `--target Module:Theorem` to select an individual declaration. A project can also select targets with [comparator.json](../tests/fixtures/lake/minimal/minimal/comparator.json).
