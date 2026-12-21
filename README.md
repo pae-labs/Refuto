@@ -97,4 +97,22 @@ Choose a fresh run directory outside the project. Omit `--target` to test the en
 - [Worked command examples and reference authoring](https://github.com/pae-labs/Refuto/blob/main/src/refuto/skills/refuto-test/SKILL.md)
 - [Development and testing](https://github.com/pae-labs/Refuto/blob/main/CONTRIBUTING.md)
 
+## Citation
+
+If you find this work useful, please cite us as:
+
+```bibtex
+@misc{he2026refutotestingformalizedmathematics,
+      title={Refuto: Testing Formalized Mathematics by Interpretation},
+      author={Yifeng He and Xiaoyun Gong and Yinzhe Zhao and Jicheng Wang and Wenbo Chen and Hao Chen},
+      year={2026},
+      eprint={2612.29792},
+      archivePrefix={arXiv},
+      primaryClass={cs.PL},
+      url={https://arxiv.org/abs/2612.29792},
+}
+```
+
+## License
+
 Released under the [MIT license](https://github.com/pae-labs/Refuto/blob/main/LICENSE).
