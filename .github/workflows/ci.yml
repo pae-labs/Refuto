@@ -45,7 +45,9 @@ jobs:
       - name: Install the Lean toolchains used by the wheel tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap elan zstd
+          sudo apt-get install -y apparmor apparmor-profiles bubblewrap elan zstd
+          # Noble ships this profile disabled. bwrap needs it to set up its isolated loopback device.
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
           sort -u tests/fixtures/project/lean-toolchain src/refuto/examples/minimal/minimal/lean-toolchain | while read -r pin; do
             elan toolchain install "$pin"
           done
