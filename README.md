@@ -104,7 +104,7 @@ Choose a fresh run directory outside the project. Omit `--target` to test the en
 ## Related work
 
 - [Corrigenda](https://github.com/pae-labs/Corrigenda) is a Defects4J-style benchmark of 220 real Lean 4 misformalizations that were fixed in [`formal-conjectures`](https://github.com/google-deepmind/formal-conjectures). Each item pairs the faulty `before` repository with the fixed `after` commit and a blind error label, so it can serve as a source of known misformalizations for checking tools like Refuto.
-- [Errata](https://github.com/pae-labs/Errata) is a Defects4J-style benchmark of planted misformalizations: 100 edits to research definitions and 10 unedited false-alarm controls across 10 proved Lean 4 developments. Each edit carries a label (instance-falsifying, theorem-equivalent, or non-equivalent-range-preserving), and the instance-falsifying edits come with frozen Lean 4 witness files, so it can serve as a source of known planted defects for checking tools like Refuto.
+- [Errata](https://github.com/pae-labs/Errata) is a benchmark of planted (synthetic) misformalizations: 100 edits to research definitions and 10 unedited false-alarm controls across 10 proved Lean 4 developments. Each edit carries a label (instance-falsifying, theorem-equivalent, or non-equivalent-range-preserving), and the instance-falsifying edits come with frozen Lean 4 witness files, so it can serve as a source of known planted defects for checking tools like Refuto.
 
 ## Citation
 
