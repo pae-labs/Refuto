@@ -1,16 +1,16 @@
 # Refuto
 
-Refuto tests whether a Lean 4 formalization captures its intended mathematical claim. For example, a proof that assumes both `n < 3` and `n ≥ 3` can typecheck even though no natural number meets its hypotheses. Refuto can produce a Lean proof of that contradiction.
+Refuto tests whether a Lean 4 formalization captures its intended mathematical claim. A proof that assumes both `n < 2` and `5 < n` can pass Lean's checks even though no natural number meets both conditions. Refuto can produce a Lean proof of that contradiction.
 
-Start with a built Lake project to check a theorem's hypotheses. To compare a proved theorem with a manuscript, write the claims you expect the project to satisfy in a separate Lean file called a reference.
+Start with a built Lake project to check a theorem's assumptions or look for a counterexample to an open conjecture. To compare a proved theorem with a manuscript, write the claims you expect the project to satisfy in a separate Lean file called a reference.
 
 | Check | What it looks for |
 | --- | --- |
 | Hypotheses | Contradictory assumptions and predicates that always or never hold |
 | Definitions | An instance where a definition disagrees with a reference claim |
-| Statement | Whether the intended claim holds in the project and whether an edit can break it while preserving the required theorems |
+| Statement | A proof or refutation of an open statement. For a proved theorem, whether the reference holds and whether an edit can break it while preserving the required theorems |
 
-Lean checks the evidence. A finding about the manuscript still depends on the accuracy of the reference. A search can also exhaust its budget without finding a discrepancy. See [what a finding establishes](docs/theory.md) for the reasoning behind each check.
+Lean checks proofs. People still need to check that the test asks the right question. A search can also exhaust its budget without finding a discrepancy. [What a finding establishes](docs/theory.md) explains the reasoning with the example below. The [Refuto paper](https://arxiv.org/abs/2612.29792v1) gives the formal arguments.
 
 ## Install
 

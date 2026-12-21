@@ -14,6 +14,14 @@ Refuto plans checks against a particular Lean build, searches for proofs and cou
 
 For example, the [binding manifest](../tests/fixtures/lake/minimal/references.json) assigns `three_not_even` to `Minimal.bounded`. The plan allows both reference checks. Once Lean reads the claim, Refuto sees a property of `IsEven` and runs the definitions check. The reference gives no alternative statement for `bounded` itself, so the statement check is `not-applicable`.
 
+### Who chooses the question and who checks the answer?
+
+Refuto sets the goal before asking a prover to work on it. For `three_not_even`, the prover has to show that the project's rule accepts 3. Proving that 3 is odd under some other definition would leave the goal unanswered. This is the division of work in [Figure 4 of the paper](https://arxiv.org/pdf/2612.29792v1#page=13).
+
+Mechanical search is the default. It tries small examples, samples inputs by type and runs built-in Lean proof procedures called tactics. An optional agent can propose tactics for a fixed goal and use Lean's diagnostics to revise them. Refuto checks submissions in isolation. A fresh Lean process reconstructs the goal and checks the proof, including which axioms it depends on. An agent's explanation cannot change the verdict.
+
+This relies on the project build, Refuto's rules for constructing goals, Lean's kernel and the axiom check. Recording hashes lets Refuto detect changes to the compiled files. It does not independently establish that the build was correct. [The other audit premises](theory.md#what-lean-checks) concern the meaning of the claim and the evidence a reviewer brings.
+
 ## Toolchain diagnostics
 
 Run `scripts/check-toolchain.sh [PROJECT]` from the checkout. The default is the bundled minimal Lake project. The launcher uses the checkout's Python version and lockfile in a temporary uv environment. It can populate the uv cache. Set `UV_OFFLINE=1` to use only cached dependencies. If Python is missing, run `uv python install 3.14`.
@@ -38,13 +46,25 @@ refuto test minimal --target Minimal.Solution:Minimal.bounded --reference Limits
 refuto test minimal --reference references.json --edits edits/minimal.toml --dry-run --json
 ```
 
-Inspect each target's `steps` and `excluded`. For a proved theorem, omitting the reference leaves only the hypotheses check. An open theorem, such as one with a proof placeholder, can be tested against its own statement. If the statement itself contains an unfinished term, Refuto reports `unfinished-statement`.
+Inspect each target's `steps` and `excluded`. Under the standard policy, a proof may depend on three axioms, `propext`, `Classical.choice` and `Quot.sound`. A placeholder (`sorry`) in the proof leaves the statement open. If the statement itself contains an unfinished term, Refuto reports `unfinished-statement` and skips it.
+
+| Target and inputs | What the full test can check |
+| --- | --- |
+| Proved theorem without a reference | Hypotheses only |
+| Proved theorem with a reference | Hypotheses, applicable definition claims and statement comparisons. Separation also needs edits. |
+| Open conjecture with a complete statement | Hypotheses and a search for a refutation of the conjecture itself. Agent mode can also seek a proof. |
+| Target whose proof relies on a custom axiom, with a reference | Refuto records the extra assumptions. The statement proof goal is conditional, as explained [below](#read-the-evidence-for-one-claim). |
 
 To run the plan, remove `--dry-run` and give a fresh `--run-dir` outside the project. The time limit `-t` applies to each search. For claims with parameters, mechanical search generates inputs from their Lean types where possible. A closed claim such as `three_not_even` needs just one comparison. `--jobs` controls parallel Lean processes and `--workers` controls concurrent targets.
 
 ### The reference oracle format
 
-First write down the manuscript's quantifiers, domain and boundary cases independently of the solution. Then use the project's signatures to bind names. If a type in the project narrows the intended claim, record the difference explicitly. The [authoring guide](../src/refuto/skills/refuto-test/SKILL.md#writing-a-reference) covers this process.
+Keep the reference independent of the implementation. Both approaches in [Section 4.1 of the paper](https://arxiv.org/pdf/2612.29792v1#page=13) keep definition bodies and proofs out of sight.
+
+- In a **signature-guided** transcription, use the names and types of the project's declarations as you write the claims.
+- In a **target-blind** transcription, write down the manuscript's claim first. Decide which objects it covers, whether it says “all” or “some,” and which boundary cases it includes. Only then look up the project's names and types to connect the two.
+
+The second approach helps catch restrictions that a type alone can hide. For example, if the manuscript covers all integers but the project accepts only natural numbers, record the missing negative cases. The [authoring guide](../src/refuto/skills/refuto-test/SKILL.md#writing-a-reference) gives the steps.
 
 An oracle is the Lean file containing those claims. In the example, the [challenge module](../tests/fixtures/lake/minimal/minimal/Minimal/Challenge.lean) declares the theorem signatures. The [solution module](../tests/fixtures/lake/minimal/minimal/Minimal/Solution.lean) supplies proofs under the same names. Import the challenge in the reference. Refuto loads the solution when trying to prove the reading from the theorem.
 
@@ -150,7 +170,9 @@ In `refuto result ../run --json`, look in `rows` for `subject` equal to `Referen
 
 Use `blocking` to decide whether a row contributes to exit 1. Check `observation` rows marked `review` against the manuscript. For `excluded` and `unchecked` rows, read `reason` and `hint` to see which work the plan omitted or could not finish. The [summary reference](../src/refuto/skills/refuto-test/SKILL.md#the-summary) lists the row kinds and verdicts.
 
-For the evidence behind a `proved` reading, find the theorem in `report.json` under `bindings`, then open the `proved` list of its `statement` step. A true `uses_theorem` means the proof refers to the target. A false value means it proves the reading independently. A missing or null value leaves that question open.
+For the evidence behind a `proved` row from a statement comparison, find the theorem in `report.json` under `bindings`, then open the `proved` list of its `statement` step. First check the binding's `foreign_axioms`. If it lists extra axioms, Refuto asks whether the project statement **implies** the reference, without citing the project's proof. Success means “if the project statement holds, so does the reference.” You still need a proof of the project statement to draw that conclusion.
+
+For a target proved under the standard policy, `proved` establishes the reference at the original definitions. A true `uses_theorem` means the proof refers to the target. A false value means it proves the reference independently. A missing or null value leaves that question open. Even a proof that cites the theorem can use other facts, as the [index 1 example](theory.md#why-a-proved-reading-can-also-have-a-separation) shows.
 
 ### How much did the search cover?
 

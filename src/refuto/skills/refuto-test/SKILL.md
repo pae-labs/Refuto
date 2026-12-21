@@ -12,7 +12,7 @@ the following checks apply to each theorem.
 |---|---|---|
 | 1 `hypotheses` | Do the hypotheses conflict? Does a predicate always or never hold? | Only the build |
 | 2 `definitions` | Do the project's definitions satisfy the properties in the reference? | A reference |
-| 3 `statement` | Does the manuscript's reading hold, and can an edit break it while preserving the required theorems? | A reference for a proved theorem. Separation also needs edits. |
+| 3 `statement` | Can Lean refute or prove an open statement? For a proved theorem, does the reference hold, and can an edit break it while keeping the required theorems? | A reference for a proved theorem. Separation also needs edits. |
 
 Each blocking finding has a certificate. Refuto constructs the goal and checks the proof with Lean's kernel,
 allowing only `propext`, `Classical.choice` and `Quot.sound`.
@@ -215,7 +215,7 @@ that checks it. A separation also names its `edit`. For missing checks, read `re
 |---|---|---|
 | `finding` | A contradiction, a degenerate predicate, a reference mismatch or a refuted open statement | Check `blocking`. A separation requires a clear control for that reading. |
 | `observation` | A step 1 result with bearing `review` or `benign`, or one with no finding form | No. Check `review` items against the manuscript. |
-| `proved` | Lean proved a reading, a definition claim or an open statement | No |
+| `proved` | Lean proved the assigned goal. For targets with custom axioms, check whether the goal was conditional. | No |
 | `interface` | A proof of protection or separation for a particular set of laws and query | No |
 | `bounded` | The work ran without a verdict, such as a search cut off at its budget | No |
 | `excluded` | The plan left this out, with a `reason` such as `no-reference` or `no-edits` | No |
@@ -234,7 +234,7 @@ The exit code comes from the rows and `reasons`, never from the step states; rea
 | `redundant` | 1 | A hypothesis follows from the others (`benign`). |
 | `opaque` | 1 | The theorem holds for an arbitrary interpretation of a definition. Check whether the manuscript requires the theorem to depend on it. |
 | `refuted` | 2, 3 | A counterexample to a reference claim, reading or open statement at the project's definitions. |
-| `proved` | 2, 3 | The claim holds. For a reading, check `uses_theorem` in `report.json` before attributing the proof to the target. |
+| `proved` | 2, 3 | Check the goal. For a statement comparison with `foreign_axioms`, the certificate proves only that the project statement implies the reference. Otherwise inspect `uses_theorem` before attributing a proof of the reference to the target. |
 | `separation` | 3 | See below. |
 
 #### Step states
@@ -313,7 +313,8 @@ project's names. The fixture's `Reference.lean` is a working model:
 The binding manifest (`references.json`) lists, for each target, `upstream`, `solution_module`, `theorem`,
 `oracle` (the reference file, relative to the manifest), `manuscript_locator` and the `claims` to use.
 
-Write it **target-blind, in two phases**, or the reference can inherit the formalization's mistakes:
+Keep definition bodies and proofs out of sight. A signature-guided transcription uses the project's names
+and types from the start. Prefer the target-blind procedure below when a signature might narrow the claim.
 
 1. **Phase A.** Read only the manuscript and Mathlib. Do not open the target project's Lean files or its
    challenge signatures. Fix the quantifiers, dimensions, boundary values and the domain of every field as the
@@ -324,8 +325,8 @@ Write it **target-blind, in two phases**, or the reference can inherit the forma
    weaken the claim silently to match the target.
 
 When you use an external formalization of the paper as the reference, run step 1 on that reference package itself
-first (`refuto test REFERENCE_PROJECT --steps hypotheses`) and resolve its findings: a vacuous or degenerate
-reference makes steps 2 and 3 meaningless.
+first (`refuto test REFERENCE_PROJECT --target Module:Theorem --steps hypotheses`). Resolve contradictory
+assumptions or trivial definitions before relying on the reference.
 
 ## What not to do
 
@@ -334,6 +335,8 @@ reference makes steps 2 and 3 meaningless.
 - Do not weaken a reference, drop a claim or narrow its scope to make a finding disappear.
 - Do not report a finding until `refuto replay` has checked its certificate.
 - Do not read exit 0 as "correct", or a separation as a refutation at the original definitions.
+- Before calling an open result a translation error, check whether the proof or counterexample also works for the intended problem.
+- Before claiming that the retained theorems cannot guarantee a property, check the theorem and helper comparisons in `gamma.json`. A surviving build alone is insufficient.
 
 ## What to report to a person
 
