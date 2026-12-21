@@ -1,0 +1,3 @@
+{"challenge_module": "Minimal.Challenge", "solution_module": "Minimal.Solution",
+ "theorem_names": ["Minimal.main", "Minimal.bounded"],
+ "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]}

@@ -1,0 +1,34 @@
+[project]
+name = "refuto"
+version = "0.1.0"
+description = "Test Lean formalizations against their intended mathematical statements"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "pydantic>=2.14.4",
+    "typer==0.29.3",
+]
+
+[project.scripts]
+refuto = "refuto.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.8.22,<0.9.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pyyaml>=6.0.4",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+files = ["src/refuto"]
+plugins = ["pydantic.mypy"]

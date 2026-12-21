@@ -1,0 +1,3 @@
+{"challenge_module": "Fixture.Challenge", "solution_module": "Fixture.Solution",
+ "theorem_names": ["Fixture.false_claim", "Fixture.add_zero'"],
+ "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"]}

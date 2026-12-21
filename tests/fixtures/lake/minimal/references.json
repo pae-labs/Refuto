@@ -1,0 +1,6 @@
+{"references": [
+  {"upstream": "minimal", "solution_module": "Minimal.Solution", "theorem": "Minimal.main",
+   "oracle": "Reference.lean", "manuscript_locator": "Theorem 1", "claims": ["main_contract", "main_one_admissible", "main_weak"]},
+  {"upstream": "minimal", "solution_module": "Minimal.Solution", "theorem": "Minimal.bounded",
+   "oracle": "Reference.lean", "manuscript_locator": "Lemma 2", "claims": ["three_not_even"]}
+]}

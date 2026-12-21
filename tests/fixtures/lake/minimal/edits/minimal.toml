@@ -1,0 +1,16 @@
+# The edit recipe of the minimal fixture. The definitions of `Minimal.main` live in Minimal/Defs.lean, which the
+# solution imports. The one edit is a guard: `Admissible 1` becomes False. The published proof uses `Admissible 0`
+# only and survives it, and the reading of the reference, which admits the index 1, fails.
+upstream = "minimal"
+
+[solution]
+module = "Minimal.Solution"
+declaration = "Minimal.main"
+
+[mutation]
+chain = ["Minimal/Defs.lean"]
+
+[[mutation.edit]]
+id = "admissible-reject-1"
+sed = "s/(n : Nat) : Prop := n ≤ 10/(n : Nat) : Prop := if n = 1 then False else n ≤ 10/"
+instance_false = false

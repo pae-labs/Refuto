@@ -1,0 +1,43 @@
+# A protection spec on the minimal fixture's `Minimal.main` (tests/cli/test_compile_stale.py).
+# The interface imports `Minimal.Solution`, so with a stale `Minimal.Defs` it compiles against the supplemental build.
+
+[background]
+upstream = "minimal"
+imports = ["Minimal.Solution"]
+binding = { solution_module = "Minimal.Solution", theorem = "Minimal.main" }
+
+[interface]
+id = "minimal/challenge"
+modules = ["MinimalProtection.Interface"]
+predicate = "Refuto.MinimalProtection.Predicate"
+original = "Refuto.MinimalProtection.original"
+abstracts = ["Minimal.IsEven"]
+
+[[interface.members]]
+id = "challenge"
+statement = "Refuto.MinimalProtection.Challenge"
+source = "upstream"
+at_original = "Refuto.MinimalProtection.original_challenge"
+
+[reference]
+id = "agrees"
+template = "Refuto.MinimalProtection.Agrees"
+origin = "tests/fixtures/lake/minimal/protection: the first conjunct of Minimal.main at a query"
+at_original = "Refuto.MinimalProtection.original_agrees"
+claim = "Reference/main_contract"
+
+[[queries]]
+id = "two"
+arguments = ["Refuto.MinimalProtection.two"]
+
+[[scopes]]
+id = "challenge"
+members = ["challenge"]
+
+[supplied]
+modules = ["MinimalProtection.Proofs"]
+
+[[protections]]
+scope = "challenge"
+query = "two"
+proof = "Refuto.MinimalProtection.two_protected"

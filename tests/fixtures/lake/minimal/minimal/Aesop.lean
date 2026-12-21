@@ -1,0 +1,1 @@
+-- A core-only stand-in: statement prove jobs import this module.

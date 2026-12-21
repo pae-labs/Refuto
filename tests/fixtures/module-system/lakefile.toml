@@ -1,0 +1,4 @@
+name = "moduleSystem"
+
+[[lean_lib]]
+name = "Papers"

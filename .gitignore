@@ -1,0 +1,12 @@
+.venv/
+.lake/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.env
+.env.*
+/dist/
+/build/
+*.egg-info/
+.coverage

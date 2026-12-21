@@ -1,0 +1,4 @@
+{"references": [
+  {"upstream": "minimal", "solution_module": "Minimal.Solution", "theorem": "Minimal.bounded",
+   "oracle": "Limits.lean", "manuscript_locator": "Lemma 2", "claims": ["even_unfolds", "bounded_reading"]}
+]}

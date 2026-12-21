@@ -1,0 +1,14 @@
+name = "minimal"
+defaultTargets = ["Minimal", "Mathlib", "Aesop"]
+
+[[lean_lib]]
+name = "Minimal"
+globs = ["Minimal.+"]
+
+# Core-only stand-ins for the two tactic modules statement prove jobs import (docs/pipeline-en.md).
+[[lean_lib]]
+name = "Mathlib"
+globs = ["Mathlib.+"]
+
+[[lean_lib]]
+name = "Aesop"

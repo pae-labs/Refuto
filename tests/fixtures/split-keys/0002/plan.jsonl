@@ -1,0 +1,3 @@
+{"const":"Minimal.main","universes":0,"unfold_head":0,"binders":[],"conclusion_is_prop":true,"axioms":[],"unfold":["Minimal.IsEven","Minimal.Admissible"],"tauto":false,"norm_num":false,"concludes_false":false,"opaque":["Minimal.IsEven","Minimal.Admissible"],"library_head":"","unfold_library":0}
+{"theorem":"Minimal.main","const":"Minimal.Admissible","universes":0,"type":"ℕ → Prop","arity":1,"occurrences":[{"site":"conclusion","polarity":"positive"}]}
+{"theorem":"Minimal.main","const":"Minimal.IsEven","universes":0,"type":"ℕ → Prop","arity":1,"occurrences":[{"site":"conclusion","polarity":"positive"}]}
