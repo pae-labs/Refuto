@@ -424,7 +424,7 @@ class TargetSet:
         return h.hexdigest()
 
 
-# Refuto's restricted oracle format (docs/pipeline-en.md, "The reference oracle format"). The reader is
+# Refuto's restricted oracle format (docs/pipeline.md, "The reference oracle format"). The reader is
 # line-based and reads no Lean syntax beyond it: a line that only resembles the format is an error.
 DirectiveKind = Literal["upstream", "open", "close", "prove"]
 DIRECTIVE_KINDS: tuple[DirectiveKind, ...] = get_args(DirectiveKind)

@@ -1,4 +1,4 @@
-"""Retained theories (docs/pipeline-en.md, "Which theorems must an edit keep?"): the Lean drivers that select and check the theorems an edit must keep.
+"""Retained theories (docs/pipeline.md, "Which theorems must an edit keep?"): the Lean drivers that select and check the theorems an edit must keep.
 
 Two `lean --run` drivers, each with one Pydantic model for its input and one for its output:
 
@@ -14,7 +14,7 @@ A driver reads `<job>/query-input.json` and writes `<job>/query-output.json`, th
 
 `RetainCompiler` is the compiler `statement_separate` gives `edits.ProofCheck` under the `main` and `interface`
 theories: it writes each edited module with `Retain.lean` and keeps it when every error is in an original theorem
-of the recompiled modules. Which theorems must still hold is then 03's exact comparison of the selected members.
+of the recompiled modules. Refuto then compares the selected members with their original statements.
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ OUTPUT: str = "query-output.json"
 
 FileStatus = Literal["compiled", "recovered", "stopped"]
 MemberStatus = Literal["present", "missing"]
-# The original theorems an edit must keep (docs/pipeline-en.md, "Which theorems must an edit keep?"):
+# The original theorems an edit must keep (docs/pipeline.md, "Which theorems must an edit keep?"):
 #   main       the target alone
 #   interface  the target and the theorems of the release its original proof reaches
 #   module     every non-internal theorem of the recompiled modules, and the target (the default)

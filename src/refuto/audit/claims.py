@@ -1,4 +1,4 @@
-"""The goals a project audit worked, its attempts on them, and the proofs it claims (docs/pipeline-en.md, "Replay").
+"""The goals a project audit worked, its attempts on them, and the proofs it claims (docs/pipeline.md, "Replay").
 
 Each step of a subject writes, beside its own records, the goals it built to `goals.jsonl` and the attempts made
 on them to `attempts.jsonl`. They are read off the step's records as the subject finishes, so they change no goal,

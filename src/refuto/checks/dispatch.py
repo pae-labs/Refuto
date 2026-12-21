@@ -28,7 +28,7 @@ reducible unfolding. The whole statement is tried first, on every named
 declaration, then the conjuncts. A record written before `conjunct` existed
 has no `conjunct` field and reads as before; such a claim is `closed` there.
 
-`step_of` sends a claim to the step that tests it (docs/theory-en.md). A
+`step_of` sends a claim to the step that tests it (docs/theory.md). A
 statement claim compares a proved statement, or a proved clause of it, with
 the manuscript's reading of it: the statement step. Every other claim compares
 a definition of the release with the reference on concrete objects: the
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
 type ClaimShape = Literal["instantiable", "uninstantiable", "whole-statement", "conjunct", "closed"]
 type BindingShape = Literal["search", "single-checks"]
-type Step = Literal["hypotheses", "definitions", "statement"]  # docs/theory-en.md, in order
+type Step = Literal["hypotheses", "definitions", "statement"]  # docs/theory.md, in order
 type ClaimStep = Literal["definitions", "statement"]  # the steps that test a reference claim
 type Projection = Literal[1, 2]  # `.1` or `.2` of a proof of `A ∧ B`
 SHAPES: tuple[ClaimShape, ...] = ("instantiable", "uninstantiable", "whole-statement", "conjunct", "closed")

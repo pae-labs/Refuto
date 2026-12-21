@@ -1,4 +1,4 @@
-"""Step 3, statement, separation direction: separations from surviving mutants (docs/theory-en.md).
+"""Step 3, statement, separation direction: separations from surviving mutants (docs/theory.md).
 
 For each edit of one upstream definition (the edits of release/edits.py, plus any
 control edits from a file), in this order:

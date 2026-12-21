@@ -31,7 +31,7 @@ one axiom report, the three standard axioms only, and the kernel has it.
 
 A proof of `R` shows that the transcribed claim is a theorem over the
 release's definitions; it does not show that `R` and the published statement
-say the same thing (docs/theory-en.md).
+say the same thing (docs/theory.md).
 """
 from __future__ import annotations
 

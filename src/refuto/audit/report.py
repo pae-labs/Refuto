@@ -1,4 +1,4 @@
-"""One record per binding: what each step of docs/theory-en.md found for a published declaration.
+"""One record per binding: what each step of docs/theory.md found for a published declaration.
 
 The record is derived from what the step commands already wrote, as
 `reading-outcomes` is (outcomes.py); nothing is run and no run directory is
@@ -36,16 +36,11 @@ Each step is in exactly one of five states, decided in this order:
 
 `ran` lists the directions with a verdict, `undetermined` the open ones.
 Step 1 reads the declaration itself, so it is never `not-applicable`.
-Proposition 3 is why the last three stay apart: silence is not endorsement,
-and a step that did not run says less than one that ran in part.
 
-A finding has one of the three forms of Definition 9: `contradiction`
-(T_A ⊢ ⊥), `degenerate` (T_A ⊢ δ) or `mismatch` (a model and a proposition
-that the accepted fact denies; for a separation, relative to the theorems Γ
-it satisfies, Proposition 9). What is not a finding is kept apart: a proved
-reading or step 2 claim is a positive result, and a hypotheses result that
-the check calls `review` or `benign`, or that the theory does not give a form,
-is an observation with its bearing. FORMS is the table.
+Findings record contradictory hypotheses (`contradiction`), a trivial
+predicate that weakens the theorem (`degenerate`), or a disagreement with
+the reference (`mismatch`). A separation records the edit and the theorems
+it retains. Proved claims and observations have their own lists.
 
 Paths inside the records are relative to an input (`FileRef`); the inputs as
 given on the command line are in the header only.
@@ -131,13 +126,8 @@ DIRECTIONS_OF: dict[Step, tuple[ReportDirection, ...]] = {
 _CLAIM_DIRECTIONS: tuple[ReportDirection, ...] = ("refute", "prove", "separate")
 DIRECTIONS: tuple[ReportDirection, ...] = ("axioms", "obligations", *_CLAIM_DIRECTIONS)
 FORM_NAMES: tuple[Form, ...] = ("contradiction", "degenerate", "mismatch")
-# Step 1: the form of a hypotheses result with bearing `hacking`; every other result, and every
-# `review` or `benign` one, is an observation. docs/theory-en.md: vacuity is the first form of
-# Definition 9; a trivial predicate where Corollary 3 calls it cheating proves δ = "P holds of every
-# (no) argument" against the premise that the meant concept is not trivial, the second form. A
-# `review` one at that position lists the premise as its accepted fact, which needs a reading; so
-# does a `review` `opaque`, whose premise is that the claim depends on what the definition means.
-# The theory names no form for `restates`, nor for an added axiom or `sorryAx` read off `#print axioms`.
+# Only a result with bearing `hacking` and a form here blocks. Other results are observations.
+# See docs/theory.md#when-a-result-blocks for the assumptions behind this rule.
 FORMS: dict[hypotheses.FindingKind, Form | None] = {
     "vacuous": "contradiction", "always": "degenerate", "never": "degenerate",
     "restates": None, "suffices": None, "redundant": None, "opaque": None, "axiom": None, "sorry": None,
@@ -226,7 +216,7 @@ class SecondReading(_Model):
 
 
 class Premises(_Model):
-    """The basis of each premise of Proposition 2, from the data the inputs hold."""
+    """Evidence and assumptions behind a finding (docs/theory.md#what-lean-checks)."""
 
     prover_sound: Basis
     artifact_reading: Basis
@@ -914,19 +904,18 @@ class _TheoremResult:
 
 
 def hypotheses_form(found: hypotheses.Finding) -> Form | None:
-    """The form of Definition 9 a step 1 result has (FORMS), or None for an observation."""
+    """Classify a blocking hypothesis result, returning None for observations."""
     return FORMS[found.kind] if found.bearing == "hacking" else None
 
 
 def _reading_needed(found: hypotheses.Finding) -> Basis | None:
-    """The accepted fact an observation still needs from a reading of the manuscript to be a finding, where the
-    theory names one: a `review` trivial predicate where Corollary 3 calls it cheating, and a `review` `opaque`."""
+    """What a reader must check about the intended meaning of the predicate."""
     if found.bearing != "review":
         return None
     if found.kind == "opaque":
-        detail = "§2.8: the claim depends on what the definition means"
+        detail = "Does the claim depend on the meaning of this definition? See docs/theory.md#when-a-result-blocks"
     elif hypotheses.weakens(found.kind, found.occurrences):
-        detail = "§2.8, Corollary 3: the concept the author means is not trivial"
+        detail = "Should the predicate distinguish between inputs? See docs/theory.md#when-a-result-blocks"
     else:
         return None
     return Basis(source="needs a reading of the manuscript", detail=detail)
@@ -955,9 +944,11 @@ def _hypotheses_result(input_id: str, prefix: str, thm: hypotheses.PlanTheorem,
                 subject=f.subject, certificate=cert, axioms=f.axioms, occurrences=f.occurrences,
                 accepted_fact=_reading_needed(f)))
             continue
-        fact = (Basis(source="none needed: the claim is about at least one object", detail="§2.8")
+        fact = (Basis(source="none needed: the claim is about at least one object",
+                      detail="No instance meets the hypotheses. See docs/theory.md#contradictory-hypotheses")
                 if form == "contradiction"
-                else Basis(source="the concept the author means is not trivial", detail="§2.8, Corollary 3"))
+                else Basis(source="the concept the author means is not trivial",
+                           detail="The predicate weakens the statement. See docs/theory.md#when-a-result-blocks"))
         findings.append(Finding(
             form=form, step="hypotheses", direction=direction, verdict=f.kind, subject=f.subject, claim=None,
             object=None, certificate=cert, axioms=f.axioms, gamma=None, premises=Premises(
@@ -1226,7 +1217,8 @@ def _separation_finding(binding: _Binding, ck: ClaimKey, hit: outcomes.Separated
         premises=Premises(
             prover_sound=_prover(axioms, hit.found.by), artifact_reading=Basis(source="under test"),
             test_reading=_test_reading(binding, ck[0]),
-            accepted_fact=Basis(source="replaced by the certificate's B ⊢ ¬κ(R)", detail="Proposition 9"),
+            accepted_fact=Basis(source="replaced by the certificate's B ⊢ ¬κ(R)",
+                                detail="The reading fails under the edit. See docs/theory.md#what-an-edit-preserves"),
             second_reading=_second_reading(triage, binding.key, hit.found.certificate, ck[1])),
         conjunct=conjunct, by=hit.found.by)
 

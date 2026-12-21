@@ -37,7 +37,7 @@ Outcomes, per claim:
 
 A proof of `R` shows that the transcribed claim is a theorem over the release's
 definitions. It does not show that `R` and the published statement say the
-same thing (docs/theory-en.md).
+same thing (docs/theory.md).
 
 Each claim whose build allows it is a goal. A `Prover` attempts it: the fixed
 chain (`FixedChain`) or an agent-mode audit's arms (`Arms`). `classify`, a pure

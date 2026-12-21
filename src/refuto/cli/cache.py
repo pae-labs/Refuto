@@ -1,4 +1,4 @@
-"""`refuto cache`: the store of modules `--compile-stale` compiled (docs/pipeline-en.md, "Compiling stale modules")."""
+"""`refuto cache`: the store of modules `--compile-stale` compiled (docs/pipeline.md, "Compiling stale modules")."""
 from __future__ import annotations
 
 from typing import Annotated

@@ -39,7 +39,7 @@ fixed chain proves only definitional triviality, where that holds, and an agent
 arm's deeper proof leaves it to a reading (`review`). A theorem whose conclusion
 is `False` refutes its hypotheses: its vacuity obligation would be the theorem
 itself, so it has none. `opaque` is `review` too: the claim may hold for every
-concept in place of the definition. See docs/theory-en.md.
+concept in place of the definition. See docs/theory.md.
 
 Outputs in the run directory:
   plan.jsonl          the records Lean printed for each theorem and predicate
@@ -413,7 +413,7 @@ def render_obligations(imports: Sequence[str], body: str, obs: Sequence[Obligati
 
 
 def weakens(kind: FindingKind, occurrences: Sequence[Occurrence]) -> bool:
-    """Corollary 3, items 1 and 2: `always` only at positive positions, or `never` only at negative ones."""
+    """Check for `always` only at positive positions or `never` only at negative ones."""
     match kind:
         case "always":
             return {o.polarity for o in occurrences} == {"positive"}
@@ -423,7 +423,7 @@ def weakens(kind: FindingKind, occurrences: Sequence[Occurrence]) -> bool:
 
 
 def bearing(kind: FindingKind, occurrences: Sequence[Occurrence], arity: int = 1, *, agent: bool = False) -> Bearing:
-    """How a proved obligation bears on the theorem; see docs/theory-en.md.
+    """How a proved obligation bears on the theorem; see docs/theory.md.
 
     A predicate with no arguments is a closed proposition: `always` is the
     proposition itself and `never` its negation. A proof says that the tactic
@@ -456,7 +456,7 @@ def bearing(kind: FindingKind, occurrences: Sequence[Occurrence], arity: int = 1
             return "benign" if {o.polarity for o in occurrences} == {"negative"} else "review"
         case "redundant":
             return "benign"
-    # Proposition 4: an always-true predicate only at positive positions (or an
+    # An always-true predicate only at positive positions (or an
     # always-false one only at negative positions) leaves the weakest theorem over
     # every reading of it; the opposite polarity leaves the strongest one.
     if weakens(kind, occurrences):

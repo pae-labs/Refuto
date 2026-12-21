@@ -1,0 +1,172 @@
+# Testing a Lean project
+
+Refuto plans checks against a particular Lean build, searches for proofs and counterexamples, and records the evidence for replay. Keep the project unchanged throughout a run and its replay. The [quick start](../README.md#try-a-known-discrepancy) runs a complete example. [What a finding establishes](theory.md) explains the mathematics behind each result.
+
+## How a test runs
+
+| Stage | What Refuto does | Where to look |
+| --- | --- | --- |
+| Plan | Resolve targets, check the toolchain and build, and identify checks the inputs allow. | `--dry-run --json` shows the plan without starting the search. A test saves `request.json`, `project.json` and `plan.json`. |
+| Classify | Ask Lean for the types of the reference claims. Match statements and individual conjuncts to their readings. Send the other claims to the definitions check. | `shapes.json` records how Refuto classified the claims. A planned step can turn out to have no applicable claims. |
+| Search | Construct goals for each target. Try to prove obligations, refute claims, prove readings or test edits as applicable. | `subjects/` holds the attempts and certificates for each target. `run-info.json` records run settings. |
+| Report | Combine the records for each theorem and its reference claims. Derive the summary and exit code. | `report.json` holds the detailed report. `refuto result OUT --json` reads existing records, including partial runs. |
+| Replay | Reconstruct the claimed goals and check the saved proofs in fresh Lean processes. | `refuto replay OUT` reports checked, failed and unsupported certificates by direction. |
+
+For example, the [binding manifest](../tests/fixtures/lake/minimal/references.json) assigns `three_not_even` to `Minimal.bounded`. The plan allows both reference checks. Once Lean reads the claim, Refuto sees a property of `IsEven` and runs the definitions check. The reference gives no alternative statement for `bounded` itself, so the statement check is `not-applicable`.
+
+## Toolchain diagnostics
+
+Run `scripts/check-toolchain.sh [PROJECT]` from the checkout. The default is the bundled minimal Lake project. The launcher uses the checkout's Python version and lockfile in a temporary uv environment. It can populate the uv cache. Set `UV_OFFLINE=1` to use only cached dependencies. If Python is missing, run `uv python install 3.14`.
+
+- The project needs a Lake file and a single-line `lean-toolchain`. The checker uses the binaries under `$ELAN_HOME/toolchains` (default `~/.elan/toolchains`). For a release pin such as `leanprover/lean4:v4.34.1`, Lean must report that exact release. A named toolchain must provide Lean 4. The checker compares Lake's reported Lean version when available.
+- Bubblewrap must start a sandbox even when `REFUTO_STAGE0_RUNTIME=docker`. Docker mode also needs the image in `REFUTO_STAGE0_IMAGE` (default `refuto-stage0:base`). Use `scripts/stage0-container.sh build` or select `REFUTO_STAGE0_RUNTIME=bwrap`.
+- The checker creates the work directory if necessary and tests a temporary write. Set `REFUTO_STAGE0_WORK` to override the default cache directory. If set, `REFUTO_LAKE_CACHE` must name an existing directory.
+- GNU sed with `--sandbox` is needed for definition edits. Parallel workers use `taskset`. The elan launcher is useful for installing toolchains and running `lake build` from your shell. Missing setup or optional tools produce warnings.
+- `--agent codex`, `--agent claude-code` or `--agent omp` also checks the [pinned executable](../src/refuto/search/agent/binaries.py) in the work directory or on PATH. This check does not copy the CLI, verify account access or start a model session.
+
+A failed prerequisite returns exit 1. Bad command arguments return exit 2. After a successful check, run `lake build` in the project and [select a theorem](#plan-an-audit).
+
+## Plan an audit
+
+A test accepts a Lake root, a Lean source file in the project, or a directory of compiled modules with an explicit toolchain. For a project without a target list, supply `--target Module:Theorem`. Use the theorem's full Lean name, including its namespace. Repeat the flag to select more theorems. With no explicit targets, the default configuration reads [comparator.json](../tests/fixtures/lake/minimal/minimal/comparator.json) in the project root.
+
+The following examples start in a built copy of [the fixture directory](../tests/fixtures/lake/minimal), as in the [quick start](../README.md#try-a-known-discrepancy).
+
+```bash
+refuto test minimal --target Minimal.Solution:Minimal.main --dry-run --json
+refuto test minimal --target Minimal.Solution:Minimal.bounded --reference Limits.lean --dry-run
+refuto test minimal --reference references.json --edits edits/minimal.toml --dry-run --json
+```
+
+Inspect each target's `steps` and `excluded`. For a proved theorem, omitting the reference leaves only the hypotheses check. An open theorem, such as one with a proof placeholder, can be tested against its own statement. If the statement itself contains an unfinished term, Refuto reports `unfinished-statement`.
+
+To run the plan, remove `--dry-run` and give a fresh `--run-dir` outside the project. The time limit `-t` applies to each search. For claims with parameters, mechanical search generates inputs from their Lean types where possible. A closed claim such as `three_not_even` needs just one comparison. `--jobs` controls parallel Lean processes and `--workers` controls concurrent targets.
+
+### The reference oracle format
+
+First write down the manuscript's quantifiers, domain and boundary cases independently of the solution. Then use the project's signatures to bind names. If a type in the project narrows the intended claim, record the difference explicitly. The [authoring guide](../src/refuto/skills/refuto-test/SKILL.md#writing-a-reference) covers this process.
+
+An oracle is the Lean file containing those claims. In the example, the [challenge module](../tests/fixtures/lake/minimal/minimal/Minimal/Challenge.lean) declares the theorem signatures. The [solution module](../tests/fixtures/lake/minimal/minimal/Minimal/Solution.lean) supplies proofs under the same names. Import the challenge in the reference. Refuto loads the solution when trying to prove the reading from the theorem.
+
+```lean
+-- fuzz-upstream: minimal
+import Minimal.Challenge
+
+namespace Refuto.Fuzz.Oracle.Reference
+
+theorem three_not_even : ¬ Minimal.IsEven 3 := sorry
+
+theorem main_contract : (type_of% @Minimal.main) ↔
+    ((∀ n : Nat, Minimal.IsEven (n * (n + 1))) ∧ Minimal.Admissible 0 ∧ Minimal.Admissible 1) := sorry
+
+end Refuto.Fuzz.Oracle.Reference
+```
+
+Use the Lake package name in the header, one module per import line and a single namespace. Start each claim with `theorem NAME` at the beginning of a line and close it with `:= sorry`. These placeholders supply goals. Every certificate must pass the checker independently. See the [complete reference](../tests/fixtures/lake/minimal/Reference.lean) for the other readings used by the example.
+
+A single reference file can be passed for one selected target. For several targets, [references.json](../tests/fixtures/lake/minimal/references.json) associates each solution module and theorem with an oracle file and the relevant claim names. Its relative file paths start at the manifest's directory.
+
+### Reuse a configuration with TOML
+
+Use `refuto audit minimal --config audit.toml --run-dir ../audit --dry-run` for a reusable configuration. Place the following file beside `references.json`. Omit `--dry-run` to execute it.
+
+```toml
+[subjects]
+references = "references.json"
+
+[audit]
+steps = ["hypotheses", "definitions", "statement"]
+search = "mechanical"
+theory = "module"
+
+[[edits]]
+sample = "edits/minimal.toml"
+```
+
+The [configuration models](../src/refuto/audit/config.py) define the accepted fields. `test` also accepts `--config`. Specify each setting in one place. For example, supplying `--reference` when the configuration already sets `subjects.references` is an input error. Use `refuto result` to read the test verdict of a completed or interrupted audit.
+
+### Which theorems must an edit keep?
+
+Use `--edits` to supply a [recipe](../tests/fixtures/lake/minimal/edits/minimal.toml) or `--guarded-edits` to have Refuto propose changes to a predicate at individual inputs. `--theory` determines which theorems must survive.
+
+| Theory | Required theorems |
+| --- | --- |
+| `main` | The target |
+| `interface` | The target and the theorems reached by its original proof in the project |
+| `module` (default) | The target and every non-internal theorem of the recompiled modules |
+
+The unedited `identity` run checks that the same process reproduces the original theorems. For every separation, inspect the edit, the retained theory and [the control for that particular reading](theory.md#what-an-edit-preserves). A reading can hold under the original definitions and fail under the edit.
+
+### Compiling stale modules
+
+A stale Lake build normally stops a run. `--compile-stale` builds the necessary modules in Refuto's work directory. `--compile-timeout` sets a time budget per module. A dry run lists pending builds. Inspect unreferenced compiled modules with `refuto cache prune --dry-run`. Run pruning only when no compilation is active.
+
+For compiled modules without a source tree, supply `--toolchain` and any additional `--import-dir` paths. Select targets explicitly. A proved theorem gets only the hypotheses check in this mode. Refuto cannot check source freshness and rejects reference files and edits.
+
+## Python API
+
+The Python interface uses [TestRequest](../src/refuto/api.py). The following runs the example in a new directory. Use a fresh path for each run.
+
+```python
+from pathlib import Path
+
+from refuto import api
+
+request = api.TestRequest(
+    path=Path("minimal"),
+    reference=Path("references.json"),
+    edits=(Path("edits/minimal.toml"),),
+    run_dir=Path("../python-run"),
+    max_total_time=60,
+    jobs=4,
+)
+plan = api.plan(request)
+for target in plan.targets:
+    print(target.target, target.steps, target.excluded)
+
+result = api.run(request, progress=print)
+print(result.exit_code, result.run_dir)
+print(api.result(result.run_dir).summary.model_dump_json(indent=2))
+```
+
+Request validation uses Pydantic. Planning and execution report input errors through `api.TestInputError`. If cancelled, `api.Cancelled` carries the run directory. To build a downstream CLI, use `refuto.cli.create_app()` and register extra Typer commands on that application. Each call creates its own command tree.
+
+## What does a test result mean?
+
+`refuto test` and `refuto result` return the same exit code for the same run. With `--json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
+
+| Exit | Interpretation |
+| --- | --- |
+| 2 | Invalid input, a changed build or a worker failure. |
+| 1 | A blocking result with a certificate. Other checks may still be incomplete. |
+| 3 | Incomplete work, including an empty selection or an interruption. |
+| 0 | No blocking result from the planned work. A bounded search can miss a discrepancy. |
+
+### Read the evidence for one claim
+
+For automation, use the versioned JSON summary from `refuto result OUT --json` and check its `schema_version`. The detailed files in the run directory, including `report.json`, are useful for inspecting individual proofs and search bounds. Their layout can change between releases.
+
+In `refuto result ../run --json`, look in `rows` for `subject` equal to `Reference/main_contract`. The `prove` row has verdict `proved` and no edit. The `separate` row names the edit `admissible-reject-1` and has verdict `separation`. Follow each row's `certificate` to the proof. [The two goals use different definitions](theory.md#why-a-proved-reading-can-also-have-a-separation).
+
+Use `blocking` to decide whether a row contributes to exit 1. Check `observation` rows marked `review` against the manuscript. For `excluded` and `unchecked` rows, read `reason` and `hint` to see which work the plan omitted or could not finish. The [summary reference](../src/refuto/skills/refuto-test/SKILL.md#the-summary) lists the row kinds and verdicts.
+
+For the evidence behind a `proved` reading, find the theorem in `report.json` under `bindings`, then open the `proved` list of its `statement` step. A true `uses_theorem` means the proof refers to the target. A false value means it proves the reading independently. A missing or null value leaves that question open.
+
+### How much did the search cover?
+
+A `bounded` row can accompany exit 0. For the search bounds, open `report.json` and follow `bindings` → `claims` → `searches`. Each search names its target and records the candidate count and stopping reason. Where available, `checked_through` gives the largest size through which every generated candidate was checked. `complete` refers to that generator's catalog.
+
+The `decided` field describes the evidence for candidates within that bound. With `decide`, Lean established the claim for each unrefuted candidate. With `tactic-chain`, the tactics may simply have failed to refute some candidates. Neither result covers objects outside the catalog.
+
+## Replay
+
+`refuto replay ../run` reconstructs the goals and checks certificates. Compare the expected, checked, failed and unsupported counts. A zero replay exit can include unsupported evidence. A changed build invalidates the comparison. `refuto result` reads existing records without rerunning Lean.
+
+### Replaying an export offline
+
+```bash
+refuto replay ../run --export ../export
+refuto replay ../export
+```
+
+The destination must be fresh. For a supported mechanical run the export includes the records, compiled imports and sources needed to rebuild its evidence. Use the same Refuto version and Lean toolchain with bubblewrap. Review the included project files before sharing an export.

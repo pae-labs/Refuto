@@ -1,5 +1,5 @@
 """A supplemental build: the stale modules of a workspace that Refuto compiled itself, and the records that say from
-what (docs/pipeline-en.md, "Compiling stale modules").
+what (docs/pipeline.md, "Compiling stale modules").
 
 A test of a Lake workspace takes each module from Lake's build when Lake finds it current. With `--compile-stale`,
 each module Lake finds stale is compiled by `lean -o` (no C) and kept in a content-keyed store

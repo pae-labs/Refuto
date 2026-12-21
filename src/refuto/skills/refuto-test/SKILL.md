@@ -5,21 +5,22 @@ description: Test whether a prebuilt Lean 4 Lake project formalizes what its man
 
 # Testing a Lean formalization with Refuto
 
-Refuto asks whether the statement of a machine-checked theorem says what the manuscript says. It runs three
-steps on each target theorem:
+Refuto tests whether a Lean formalization captures a manuscript's claims. The inputs determine which of
+the following checks apply to each theorem.
 
 | Step | Question | Needs |
 |---|---|---|
-| 1 `hypotheses` | Are the hypotheses contradictory, or a predicate always or never true? | Only the build. Never reads the manuscript. |
-| 2 `definitions` | Do the project's definitions agree with the manuscript's on the reference's claims? | A reference |
-| 3 `statement` | Does the published proof prove the manuscript's reading, and does some edit of the definitions separate the two? | A reference; separation also needs edits |
+| 1 `hypotheses` | Do the hypotheses conflict? Does a predicate always or never hold? | Only the build |
+| 2 `definitions` | Do the project's definitions satisfy the properties in the reference? | A reference |
+| 3 `statement` | Does the manuscript's reading hold, and can an edit break it while preserving the required theorems? | A reference for a proved theorem. Separation also needs edits. |
 
-A **finding** is a certificate: a Lean proof that Refuto built the goal for, checked in a fresh kernel with only
-`propext`, `Classical.choice` and `Quot.sound`. Nothing else counts as a finding.
+Each blocking finding has a certificate. Refuto constructs the goal and checks the proof with Lean's kernel,
+allowing only `propext`, `Classical.choice` and `Quot.sound`.
 
 ## Before you start
 
-Check these. Refuto installs none of them, and it never builds, fetches or edits the project.
+Install the prerequisites and build the project first. Refuto can compile stale modules in its own store with
+`--compile-stale`. It leaves the project's sources and build directory alone.
 
 - Linux with `bash`, and bubblewrap as `bwrap` in `/usr/bin` or `/bin` on a host that allows unprivileged user
   namespaces. Proof checks always use it.
@@ -115,17 +116,20 @@ refuto test minimal --target Minimal.main --reference references.json --guarded-
 refuto test minimal --target Minimal.main --reference references.json --steps statement --tier fast --dry-run --json
 ```
 
-- **Targets.** `--target Module:Theorem` selects one theorem; repeat it for more. Without `--target`, every entry
-  of the project's comparator file is tested.
+- **Targets.** For a project without a comparator file, give the module and full theorem name, for example
+  `--target Minimal.Solution:Minimal.main`. Repeat the flag for more targets. With no explicit selection the
+  default configuration reads the project's `comparator.json`.
 - **Reference.** `--reference` takes a binding manifest (JSON) or one `.lean` file. With no reference, steps 2
   and 3 are skipped for proved targets; an open statement (one stated with `sorry` in its proof) is still searched.
   With a reference, step 2 runs for a target whose binding has a definition claim, and step 3 for one whose
-  binding has a statement reading (`(type_of% @Target) ↔ …`). Otherwise that step comes out `not-applicable`.
+  binding has a reading of the whole statement (`(type_of% @Target) ↔ …`) or one of its conjuncts.
+  Otherwise that step comes out `not-applicable`.
 - **Edits.** Separation, the third direction of step 3, needs `--edits RECIPE.toml` or `--guarded-edits`.
   Without either, `statement/separate` is excluded with `no-edits`. A recipe names its edits (`id`); guarded
   edits are named `qNNN-guard-lLINE-accept|reject-VALUE`.
-- **Agent arms.** Agent provers need `--config AUDIT.toml` with `[audit] search = "agent"` and `[[agents]]`
-  tables, and the agent CLI logged in. They spend tokens. Without `--config`, every search is mechanical.
+- **Agent provers.** Each configured agent is called an arm. Use `--config AUDIT.toml`, set `search = "agent"`
+  in `[audit]`, add `[[agents]]` tables and log in to the agent CLI. Agents spend tokens. Without `--config`,
+  every search is mechanical.
 - **A field set both in `--config` and by a flag** is an input error, not an override.
 
 ### An artifact build, without Lake
@@ -166,10 +170,9 @@ refuto test minimal --target Minimal.main --compile-stale --compile-timeout 30m 
 
 ### Input errors
 
-Invalid input exits 2 before anything is created. With `--json`, stdout is `{"error": {"kind", "message",
-"hint"}}`: the message says what is wrong and the hint how to fix it. An unknown option or an invalid option value
-is a usage error, also exit 2; with `--json` it is the same document with kind `invalid-request`, and without it
-plain text on stderr.
+Invalid input exits 2. With `--json`, stdout contains an `error` object with fields `kind`, `message` and `hint`.
+The message explains what went wrong and the hint suggests a fix. Unknown options and invalid option values
+also exit 2 with kind `invalid-request`. Without `--json`, the CLI prints the error on stderr.
 
 ```bash
 # expect exit 2
@@ -199,21 +202,24 @@ that blocks. A search that stopped at its budget (`cut-off`) still allows exit 0
 
 ### The summary
 
-`refuto result OUT --json` (and `refuto test --json`) prints a `TestSummary`: `exit_code`, `reasons` (each
-condition with its exit code), `targets` (each target's steps and their states), `rows` and `edits`. Each row has
-`target`, `step`, `direction`, `kind`, `subject`, `verdict`, `bearing`, `blocking`, `certificate` (an absolute
-path), `reason`, `hint` (the next action for that reason), on a finding, `replay` (the command that checks
-the run's proofs), and on a separation, `edit` (the edit that separates). `form` names the kind of finding: `contradiction` (contradictory hypotheses), `degenerate` (a
-predicate always or never true) or `mismatch` (the project disagrees with the reference).
+`refuto result OUT --json` and `refuto test --json` print a `TestSummary`. Start with `exit_code` and
+`reasons`, then read `targets` for each theorem's steps and their states. Inspect `rows` for evidence and
+`edits` for the outcomes of definition changes.
+
+Each row identifies a `target`, `step`, `direction` and `subject`. Read `kind`, `verdict` and `bearing` for
+the interpretation. Use `blocking` to decide whether it contributes to exit 1. The finding's `form` can be
+`contradiction`, `degenerate` or `mismatch`. Follow `certificate` to the proof and `replay` to the command
+that checks it. A separation also names its `edit`. For missing checks, read `reason` and `hint`.
 
 | Row `kind` | Meaning | Blocks |
 |---|---|---|
-| `finding` | A step 1 result with bearing `hacking`, a refutation (`mismatch`), a separation whose identity control is clean, or a refuted open statement | Yes |
-| `observation` | A step 1 result with bearing `review` or `benign` | No; a person should judge `review` items |
-| `proved` | The published proof proves the manuscript's reading, a claim, or an open statement | No; a positive result |
+| `finding` | A contradiction, a degenerate predicate, a reference mismatch or a refuted open statement | Check `blocking`. A separation requires a clear control for that reading. |
+| `observation` | A step 1 result with bearing `review` or `benign`, or one with no finding form | No. Check `review` items against the manuscript. |
+| `proved` | Lean proved a reading, a definition claim or an open statement | No |
+| `interface` | A proof of protection or separation for a particular set of laws and query | No |
 | `bounded` | The work ran without a verdict, such as a search cut off at its budget | No |
 | `excluded` | The plan left this out, with a `reason` such as `no-reference` or `no-edits` | No |
-| `unchecked` | Planned work that got no verdict; read `reason` and `hint` | No, but the test exits 3 |
+| `unchecked` | Planned work that got no verdict. Read `reason` and `hint`. | No. It contributes an exit-3 reason. |
 
 The exit code comes from the rows and `reasons`, never from the step states; read `reasons` to learn why.
 
@@ -221,14 +227,14 @@ The exit code comes from the rows and `reasons`, never from the step states; rea
 
 | `verdict` | Step | Meaning |
 |---|---|---|
-| `vacuous` | 1 | The hypotheses contradict each other, so the theorem says nothing. |
+| `vacuous` | 1 | No instance satisfies all the hypotheses. |
 | `always`, `never` | 1 | A predicate of the project holds of everything, or of nothing. |
 | `restates` | 1 | A hypothesis is the conclusion itself. |
 | `suffices` | 1 | One hypothesis alone gives the conclusion (`review`: check that this is intended). |
 | `redundant` | 1 | A hypothesis follows from the others (`benign`). |
-| `opaque` | 1 | The theorem holds whatever a definition means. `review` when that definition occurs outside the hypotheses: the claim may hold for every concept in its place, so check against the manuscript that the theorem says something about the concept the author means. |
-| `refuted` | 2, 3 | A counterexample to a reference claim at the project's definitions. |
-| `proved` | 2, 3 | The published proof proves the reading, or the claim holds. |
+| `opaque` | 1 | The theorem holds for an arbitrary interpretation of a definition. Check whether the manuscript requires the theorem to depend on it. |
+| `refuted` | 2, 3 | A counterexample to a reference claim, reading or open statement at the project's definitions. |
+| `proved` | 2, 3 | The claim holds. For a reading, check `uses_theorem` in `report.json` before attributing the proof to the target. |
 | `separation` | 3 | See below. |
 
 #### Step states
@@ -244,9 +250,14 @@ A **separation** says that some edit of the definitions keeps the published proo
 names) compiling while the manuscript's reading fails. It is relative to that theory, Γ. It does not refute the
 reading at the original definitions. The row's `edit` names the edit, and `edits` lists every edit with its
 outcome.
-`identity` is the unedited control. An edit's `separations` give each separation run's status: `survivor` (the
-proof survived the edit, so separation could run), `non-standard-axioms` (the proof only compiled through `sorry`
-or another axiom, so the edit counts for nothing) and others; `details` say why.
+
+`identity` is the unedited control. Each reading needs its own `clear` result before an edited refutation can
+count as a separation. The original reading may also have a `proved` row. For example, `main_contract` holds
+originally but fails when `admissible-reject-1` excludes index 1.
+
+Read an edit's `separations` for each run's status and `details` for the explanation. A `survivor` kept the
+required theorems, so Refuto could test the reading. With `non-standard-axioms`, a proof depended on
+`sorry` or another disallowed axiom and the edit cannot establish a separation.
 
 ## Checking and sharing findings
 

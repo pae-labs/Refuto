@@ -1,5 +1,5 @@
 """Export a project audit's proof claims for replay without the project, then replay the export
-(docs/pipeline-en.md, "Replaying an export offline").
+(docs/pipeline.md, "Replaying an export offline").
 
 `refuto replay OUT --export DIR` writes:
 

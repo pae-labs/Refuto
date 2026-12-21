@@ -18,7 +18,7 @@ and only here, by these rules in order:
   0  the planned work ran without a blocking result; a bounded search that checked candidates may stop at
      its budget
 
-Missing coverage or proof data reads as unknown, never as success. See docs/pipeline-en.md, "What does a
+Missing coverage or proof data reads as unknown, never as success. See docs/pipeline.md, "What does a
 test result mean?".
 """
 from __future__ import annotations
@@ -52,7 +52,7 @@ type RecordKind = Literal["binding", "open"]
 # one binding (audit.json), or a planted audit (planted.json).
 type RunKind = Literal["project", "binding", "planted"]
 # What a row is.
-#   finding      a finding of Definition 9, or a refuted open statement
+#   finding      a contradiction, degenerate predicate, mismatch or refuted open statement
 #   observation  a step 1 result with bearing `review` or `benign`, or one the theory gives no form
 #   proved       a positive result: a proved reading, step 2 claim or open statement
 #   interface    a decided judgment of a protection run (protected or separated), relative to its interface scope
@@ -440,7 +440,7 @@ class SummaryRow(_Model):
     kind: RowKind
     subject: str  # the theorem, claim (`Ref/claim`) or target id the row is about
     verdict: str | None  # the tool's own word: vacuous, refuted, separation, proved, ...
-    form: Form | None  # for a finding of Definition 9
+    form: Form | None  # contradiction, degenerate or mismatch for findings on a binding
     bearing: Bearing | None  # for a step 1 result
     blocking: bool
     certificate: str | None  # absolute

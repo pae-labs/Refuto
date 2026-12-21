@@ -1,4 +1,4 @@
-"""The checks of one reading, by the steps of docs/theory-en.md.
+"""The checks of one reading, by the steps of docs/theory.md.
 
   hypotheses          step 1: the hypotheses have a non-degenerate model
   dispatch            which step tests each reference claim

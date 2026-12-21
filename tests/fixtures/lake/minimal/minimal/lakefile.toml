@@ -5,7 +5,7 @@ defaultTargets = ["Minimal", "Mathlib", "Aesop"]
 name = "Minimal"
 globs = ["Minimal.+"]
 
-# Core-only stand-ins for the two tactic modules statement prove jobs import (docs/pipeline-en.md).
+# Core-only stand-ins for the two tactic modules statement prove jobs import.
 [[lean_lib]]
 name = "Mathlib"
 globs = ["Mathlib.+"]

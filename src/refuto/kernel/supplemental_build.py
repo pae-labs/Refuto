@@ -1,5 +1,5 @@
 """Compile the stale modules a workspace test needs, once, into a content-keyed store, and lay out a run's
-supplemental build (kernel/supplement.py; docs/pipeline-en.md, "Compiling stale modules").
+supplemental build (kernel/supplement.py; docs/pipeline.md, "Compiling stale modules").
 
 `Supplementer.ensure` starts from the modules a run needs and asks Lake about each. A module Lake finds current is
 taken from Lake's build. For a stale one, Lean resolves its imports from their sources, so an import without an

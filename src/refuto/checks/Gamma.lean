@@ -1,5 +1,5 @@
 /-
-The theorems Γ of an edit (docs/theory-en.md §2.9), each compared with its original statement.
+The theorems Γ of an edit (docs/theory.md#what-an-edit-preserves), each compared with its original statement.
 
 `#refuto_gamma_baseline` runs in the original build. Its input names `modules` and `targets`; its output
 lists, as `theorems`, every non-internal theorem declared in the modules, in module order, and then each

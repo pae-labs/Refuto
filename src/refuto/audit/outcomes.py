@@ -1,4 +1,4 @@
-"""One record per reference claim: the four outcomes of docs/theory-en.md.
+"""One record per reference claim: the four outcomes of docs/theory.md.
 
 The record combines what three commands found:
 
