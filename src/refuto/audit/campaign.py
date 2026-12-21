@@ -76,16 +76,16 @@ class ConsoleScriptMissing(RuntimeError):
     """The running interpreter's environment has no `refuto` console script."""
 
 
-def refuto_script() -> Path:
-    """The `refuto` console script next to the running interpreter, in the supervisor's own environment.
+def refuto_script(command: str = "refuto") -> Path:
+    """The console script next to the running interpreter, in the supervisor's own environment.
 
     Workers run it rather than `python -m`, and never one found through PATH,
     which could belong to another checkout."""
-    script = Path(sys.executable).with_name("refuto")
+    script = Path(sys.executable).with_name(command)
     if not script.is_file():
         raise ConsoleScriptMissing(
-            f"no refuto console script at {script}: install the package into this environment "
-            f"(uv sync) and start the campaign with its refuto command")
+            f"no {command} console script at {script}: install the package into this environment "
+            f"(uv sync) and start the campaign with its {command} command")
     return script
 
 
@@ -179,8 +179,8 @@ def _start(out: Path, workers: int | None, count: int, inventory: published.Inve
 
 
 async def run(path: Path, out: Path, seconds: int, workers: int | None, subset: bool, *,
-              readings: bool = False) -> int:
-    refuto = refuto_script()
+              readings: bool = False, command: str = "refuto") -> int:
+    refuto = refuto_script(command)
     inventory = published.inventory()
     cases, sources = read_references(path, inventory, subset)
     cpus = _start(out, workers, len(cases), inventory)

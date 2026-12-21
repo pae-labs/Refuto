@@ -36,7 +36,7 @@ def test_campaign_runs_the_archived_reference_after_original_is_edited(
         return True
 
     monkeypatch.setattr(campaign, "run_one", run_one)
-    monkeypatch.setattr(campaign, "refuto_script", lambda: tmp_path / "env" / "bin" / "refuto")
+    monkeypatch.setattr(campaign, "refuto_script", lambda name: tmp_path / "env" / "bin" / name)
     out = tmp_path / "run"
     assert asyncio.run(campaign.run(path, out, seconds=1, workers=None, subset=True)) == 0
     [saved] = bindings.References.model_validate_json((out / "references.json").read_text()).references
@@ -81,6 +81,8 @@ def test_campaign_workers_run_the_console_script_of_the_running_environment(
     monkeypatch.setattr(campaign.sys, "executable", str(bin_dir / "python"))
     script = campaign.refuto_script()
     assert script == bin_dir / "refuto"
+    (bin_dir / "custom-cli").touch()
+    assert campaign.refuto_script("custom-cli") == bin_dir / "custom-cli"
 
     reference = bindings.Reference(upstream="example", solution_module="Solution.A", theorem="Main",
                                    oracle=Path("Reading.lean"), claims=("agrees",))

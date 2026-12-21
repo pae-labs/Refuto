@@ -54,12 +54,12 @@ _app: typer.Typer = create_app()
 _JSON_COMMANDS: frozenset[str] = frozenset({"test", "result"})
 
 
-def invoke(app: typer.Typer, argv: list[str] | None = None) -> int:
+def invoke(app: typer.Typer, argv: list[str] | None = None, *, prog_name: str = "refuto") -> int:
     if argv is None:
         argv = sys.argv[1:]
     try:
         command = get_command(app)
-        with command.make_context("refuto", argv.copy(), obj=argv) as ctx:
+        with command.make_context(prog_name, argv.copy(), obj=argv) as ctx:
             status: int = command.invoke(ctx)
     except MissingDataRoot as err:
         print(f"Error: {err}", file=sys.stderr)
@@ -69,7 +69,7 @@ def invoke(app: typer.Typer, argv: list[str] | None = None) -> int:
     except _click.exceptions.UsageError as err:
         if argv[:1] and argv[0] in _JSON_COMMANDS and "--json" in argv:
             print(json.dumps({"error": {"kind": "invalid-request", "message": err.format_message(),
-                                        "hint": f"see `refuto {argv[0]} --help`"}}))
+                                        "hint": f"see `{prog_name} {argv[0]} --help`"}}))
         else:
             err.show()
         raise SystemExit(err.exit_code) from err

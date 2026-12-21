@@ -291,6 +291,7 @@ def recheck(
 
 
 def research_campaign(
+    ctx: typer.Context,
     references: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
     run_dir: Annotated[Path, typer.Option(help="Fresh directory for the campaign.")],
     max_total_time: Annotated[int | None, typer.Option(
@@ -308,7 +309,7 @@ def research_campaign(
     from ..audit import campaign
 
     return asyncio.run(campaign.run(references.resolve(), run_dir.resolve(), max_total_time or 86400,
-                                    workers, subset, readings=readings))
+                                    workers, subset, readings=readings, command=ctx.find_root().info_name or "refuto"))
 
 
 def reading_outcomes(
