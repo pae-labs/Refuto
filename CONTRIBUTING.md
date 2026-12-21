@@ -4,7 +4,7 @@ Run the checks from the repository root with Python 3.14 and uv.
 
 ```bash
 uv sync --locked
-uv run ruff check src tests scripts/check_toolchain.py
+uv run ruff check src tests
 uv run mypy
 uv run python -m pytest -q tests -rs
 ```
@@ -19,7 +19,13 @@ uv run python -m pytest -q tests/install
 
 `ELAN_HOME` defaults to `~/.elan`. Set `REFUTO_MATHLIB` to the absolute path of a built Lake project providing Mathlib to enable the additional Mathlib cases. The `local_lean` tests run a local executable directly and only run when `REFUTO_LEAN` names it. Compatibility tests can use `REFUTO_OLD_ELAN` for additional toolchains.
 
-The [Lean CI job](.github/workflows/ci.yml) installs the toolchains pinned by the two fixture projects and runs the installed wheel in a clean environment. It checks that a blocking finding gives the same exit code from `audit` and `result`, then exercises all three steps and certificate replay on a Lean core project with a standalone edit recipe.
+The [CI workflow](https://github.com/pae-labs/Refuto/blob/main/.github/workflows/ci.yml) builds a source distribution and a wheel. Both the Python and Lean jobs test this wheel. The Lean job checks that `audit` and `result` agree on a blocking finding, copies the bundled example with `refuto example`, checks its toolchain and runs all three steps and certificate replay.
+
+## Publishing a release
+
+The [release workflow](https://github.com/pae-labs/Refuto/blob/main/.github/workflows/release.yml) accepts a tag matching `v` followed by the version in `pyproject.toml`. It runs the same CI workflow on the tagged commit. The `pypi` environment publishes the tested files through trusted publishing only after both jobs pass. The publishing job has no build step.
+
+To check local release files, run `uv build` into an empty `dist/` directory and set `REFUTO_TEST_DIST=dist` for the installation tests above. With that variable set, the tests require the files in that directory. Without it they build a fresh distribution.
 
 Include a small, self-contained regression case with each fix. For changes to certificates, exercise both the original check and replay. For changes to search, check how the candidate keys, recorded configuration, stopping rules and coverage bounds change. Preserve an explicit distinction between an exhausted search and a runner failure.
 

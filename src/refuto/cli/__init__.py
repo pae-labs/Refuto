@@ -14,7 +14,7 @@ from typer import _click
 from typer.main import get_command
 
 from ..data_paths import MissingDataRoot
-from . import audit, cache, common, result, skill, test
+from . import audit, cache, common, result, skill, test, toolchain
 
 TEST_PANEL: str = "Test a project"
 AUDIT_PANEL: str = "Audit with a config"
@@ -34,6 +34,8 @@ def create_app(campaigns: common.Campaigns | None = None) -> typer.Typer:
         def configure(ctx: typer.Context) -> None:
             ctx.meta[common.CAMPAIGNS] = campaigns
 
+    app.command("example", rich_help_panel=TEST_PANEL)(toolchain.example)
+    app.command("check-toolchain", rich_help_panel=TEST_PANEL)(toolchain.check)
     app.command("test", rich_help_panel=TEST_PANEL)(test.test)
     app.command("result", rich_help_panel=TEST_PANEL)(result.result)
     app.command("replay", rich_help_panel=TEST_PANEL)(audit.replay)

@@ -3,7 +3,7 @@
 import Minimal.Challenge
 
 /-!
-The manuscript's reading of the minimal fixture (tests/fixtures/lake/minimal); references.json binds
+The manuscript's reading of the minimal fixture (src/refuto/examples/minimal); references.json binds
 `three_not_even` to `Minimal.bounded` and the three statement claims to `Minimal.main`.
 
 * `three_not_even` compares `IsEven` with the manuscript's evenness at 3: step 2 refutes it, because the

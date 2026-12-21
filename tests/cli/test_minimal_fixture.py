@@ -1,6 +1,6 @@
 """`refuto test` and `refuto.api` on the minimal Lake fixture, in Lean.
 
-`tests/fixtures/lake/minimal/` is a Lake project on Lean core only, `minimal/`, with its reference, binding
+`src/refuto/examples/minimal/` is a Lake project on Lean core only, `minimal/`, with its reference, binding
 manifest and edit recipe beside it. One test of it finds something in each step:
 
   step 1   `Minimal.bounded` has contradictory hypotheses (`vacuous`)

@@ -1,4 +1,4 @@
-"""Check the prerequisites of a Refuto checkout without building the target project."""
+"""Set up the bundled example and check prerequisites without building the target project."""
 from __future__ import annotations
 
 import os
@@ -18,8 +18,22 @@ from refuto.kernel.project import LAKEFILES
 from refuto.search.agent import binaries
 from refuto.search.agent.isolation import AdapterName
 
-EXAMPLE: Path = Path(__file__).resolve().parents[1] / "tests/fixtures/lake/minimal/minimal"
-app: typer.Typer = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
+EXAMPLE: Path = Path(__file__).resolve().parents[1] / "examples/minimal"
+
+
+def example(destination: Annotated[Path, typer.Argument(metavar="DIR", help="New directory for the example.")]) -> int:
+    """Copy the bundled Lake project, references and edit recipe into a new directory."""
+    if destination.resolve().is_relative_to(EXAMPLE):
+        raise typer.BadParameter("choose a directory outside the bundled example")
+    try:
+        shutil.copytree(EXAMPLE, destination, ignore=shutil.ignore_patterns(".lake", "__pycache__"))
+    except FileExistsError as exc:
+        raise typer.BadParameter(f"{destination} already exists. Choose a new directory.") from exc
+    except OSError as exc:
+        typer.echo(f"Cannot copy the example to {destination}: {exc}", err=True)
+        return 1
+    typer.echo(destination.resolve())
+    return 0
 
 
 def _versions(output: str, pin: str) -> str:
@@ -68,14 +82,16 @@ def _pin(project: Path) -> str:
     return pin
 
 
-@app.command()
 def check(
     project: Annotated[Path, typer.Argument(help="Lake project root. Defaults to the bundled example.",
-                                             show_default=False)] = EXAMPLE,
+                                             show_default=False)] = EXAMPLE / "minimal",
     agent: Annotated[AdapterName | None, typer.Option(help="Also check a pinned agent CLI.")] = None,
-) -> None:
+) -> int:
     """Check Refuto's toolchain and sandbox without running a search."""
-    typer.echo(f"[OK] Linux, Python {platform.python_version()}, locked project dependencies")
+    if platform.system() != "Linux":
+        typer.echo("[FAIL] Refuto requires a Linux host with bubblewrap.")
+        raise typer.Exit(1)
+    typer.echo(f"[OK] Linux, Python {platform.python_version()}")
     ok = True
     for command, package in (("git", "Git"), ("bash", "Bash")):
         if found := shutil.which(command, path=os.defpath):
@@ -146,7 +162,4 @@ def check(
     if not ok:
         raise typer.Exit(1)
     typer.echo("Toolchain checks passed. Run lake build in the project before refuto test.")
-
-
-if __name__ == "__main__":
-    app(prog_name="scripts/check-toolchain.sh")
+    return 0

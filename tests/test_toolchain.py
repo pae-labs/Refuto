@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from refuto import cli
 from refuto.kernel import runtime
-from scripts import check_toolchain
+from refuto.cli import toolchain as check_toolchain
 
 PIN: str = "leanprover/lean4:v4.34.1"
 VERSIONS: str = "Lean (version 4.34.1, Linux)\nLake version 5 (Lean version 4.34.1)"
@@ -62,7 +63,7 @@ def test_pinned_toolchain_and_docker_both_use_real_probe_commands(
 
     monkeypatch.setattr(shutil, "which", which)
     monkeypatch.setattr(subprocess, "run", run)
-    got = CliRunner().invoke(check_toolchain.app, [str(project)])
+    got = CliRunner().invoke(cli._app, ["check-toolchain", str(project)])
     assert got.exit_code == 0, got.output
     assert seen == ["bwrap", "docker"]
     assert "custom:fixture" in got.output and "Lean 4.34.1" in got.output
@@ -80,7 +81,7 @@ def test_missing_toolchain_does_not_mask_sandbox_or_work_errors(
         raise runtime.PrerequisiteMissing("bubblewrap", "permission denied")
 
     monkeypatch.setattr(runtime, "probe_sandbox", denied)
-    got = CliRunner().invoke(check_toolchain.app, [str(project)])
+    got = CliRunner().invoke(cli._app, ["check-toolchain", str(project)])
     assert got.exit_code == 1
     assert f"elan toolchain install {PIN}" in got.output
     assert "permission denied" in got.output and "REFUTO_STAGE0_WORK" in got.output
@@ -94,7 +95,7 @@ def test_missing_toolchain_does_not_mask_sandbox_or_work_errors(
 ])
 def test_mismatched_versions_fail(project: Path, monkeypatch: pytest.MonkeyPatch, output: str) -> None:
     monkeypatch.setattr(runtime, "probe_sandbox", lambda *args, **kwargs: output)
-    got = CliRunner().invoke(check_toolchain.app, [str(project)])
+    got = CliRunner().invoke(cli._app, ["check-toolchain", str(project)])
     assert got.exit_code == 1 and "[FAIL]" in got.output, got.output
 
 
@@ -103,10 +104,10 @@ def test_named_toolchains_and_optional_agent(project: Path, monkeypatch: pytest.
     monkeypatch.setattr(runtime, "probe_sandbox", lambda *args, **kwargs: VERSIONS)
     monkeypatch.setenv("PATH", "/nonexistent")
     runner = CliRunner()
-    assert runner.invoke(check_toolchain.app, [str(project)]).exit_code == 0
-    got = runner.invoke(check_toolchain.app, [str(project), "--agent", "codex"])
+    assert runner.invoke(cli._app, ["check-toolchain", str(project)]).exit_code == 0
+    got = runner.invoke(cli._app, ["check-toolchain", str(project), "--agent", "codex"])
     assert got.exit_code == 1 and "codex is not installed" in got.output
-    assert runner.invoke(check_toolchain.app, ["--agent", "unknown"]).exit_code == 2
+    assert runner.invoke(cli._app, ["check-toolchain", "--agent", "unknown"]).exit_code == 2
 
 
 def test_launcher_from_outside_checkout(tmp_path: Path) -> None:

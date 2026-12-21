@@ -10,46 +10,51 @@ Start with a built Lake project to check a theorem's assumptions or look for a c
 | Definitions | An instance where a definition disagrees with a reference claim |
 | Statement | A proof or refutation of an open statement. For a proved theorem, whether the reference holds and whether an edit can break it while preserving the required theorems |
 
-Lean checks proofs. People still need to check that the test asks the right question. A search can also exhaust its budget without finding a discrepancy. [What a finding establishes](docs/theory.md) explains the reasoning with the example below. The [Refuto paper](https://arxiv.org/abs/2612.29792v1) gives the formal arguments.
+Lean checks proofs. People still need to check that the test asks the right question. A search can also exhaust its budget without finding a discrepancy. [What a finding establishes](https://github.com/pae-labs/Refuto/blob/main/docs/theory.md) explains the reasoning with the example below. The [Refuto paper](https://arxiv.org/abs/2612.29792v1) gives the formal arguments.
 
 ## Install
 
-Use Linux, Python 3.14 or newer, [uv](https://docs.astral.sh/uv/), Git, Bash, bubblewrap and [elan](https://github.com/leanprover/elan). Install the Lean toolchain named in your project's `lean-toolchain` file. The included example uses Lean 4.34.1 and requires no Mathlib checkout.
+Refuto runs on Linux with Python 3.14 or newer. Install Git, Bash, GNU sed, bubblewrap and [elan](https://github.com/leanprover/elan) for Lean and Lake. The host must allow bubblewrap to create user namespaces. The example uses Lean 4.34.1 and needs no Mathlib checkout or model account.
 
-Check the example's prerequisites from the repository root before installing Refuto.
+### From PyPI
 
-```bash
-export REFUTO_STAGE0_RUNTIME=bwrap
-scripts/check-toolchain.sh
-```
-
-To check another Lake project, pass its root. Add `--agent` only if you plan to use an agent.
+Install the command in an isolated environment with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-scripts/check-toolchain.sh /path/to/project
-scripts/check-toolchain.sh /path/to/project --agent codex
-```
-
-The script uses an isolated uv environment and may download locked Python dependencies. It reads the project's `lean-toolchain`, runs Lean and Lake inside each required sandbox, and checks the work directory. It does not build the project or install toolchains. Exit 0 means the required checks passed. Warnings identify optional or setup tools. See [toolchain diagnostics](docs/pipeline.md#toolchain-diagnostics) for details.
-
-Install Refuto in the checkout with
-
-```bash
-uv sync --locked
-source .venv/bin/activate
+uv tool install --python 3.14 refuto
 refuto --help
 ```
 
-The host must allow bubblewrap to create user namespaces. The default runtime uses Docker for project jobs. To use that default, build the base image with `scripts/stage0-container.sh build` and leave `REFUTO_STAGE0_RUNTIME` unset. Proof checking always uses bubblewrap.
+If your shell cannot find `refuto`, run `uv tool update-shell` and open a new terminal. To use the Python API or install with pip, activate a virtual environment instead.
+
+```bash
+python3.14 -m venv .venv
+source .venv/bin/activate
+python -m pip install refuto
+```
+
+### From source
+
+To work on Refuto, clone the repository or unpack the source distribution and run the last two commands from its root.
+
+```bash
+git clone https://github.com/pae-labs/Refuto.git
+cd Refuto
+uv sync --locked
+source .venv/bin/activate
+```
 
 ## Try a known discrepancy
 
-Copy the [example project](tests/fixtures/lake/minimal) to a temporary directory. Its definition of evenness accepts every natural number, including 3.
+The installed command includes a [small Lake project](https://github.com/pae-labs/Refuto/tree/main/src/refuto/examples/minimal). Its definition of evenness accepts every natural number, including 3. Copy it into a new directory and install its pinned toolchain. These commands work from any directory.
 
 ```bash
+export REFUTO_STAGE0_RUNTIME=bwrap
 example=$(mktemp -d)
-cp -r tests/fixtures/lake/minimal "$example/fixture"
+refuto example "$example/fixture"
 cd "$example/fixture"
+elan toolchain install "$(cat minimal/lean-toolchain)"
+refuto check-toolchain minimal
 (cd minimal && lake build)
 refuto test minimal --reference references.json --edits edits/minimal.toml --dry-run
 refuto test minimal --reference references.json --edits edits/minimal.toml \
@@ -63,23 +68,33 @@ refuto result ../run --json
 refuto replay ../run
 ```
 
-`test`, `audit` and `result` share the same [project exit codes](docs/pipeline.md#what-does-a-test-result-mean). A completed audit with a blocking finding exits 1. Replay has its own status. Check the counts for failed and unsupported certificates separately.
+`test`, `audit` and `result` share the same [project exit codes](https://github.com/pae-labs/Refuto/blob/main/docs/pipeline.md#what-does-a-test-result-mean). A completed audit with a blocking finding exits 1. Replay has its own status. Check the counts for failed and unsupported certificates separately.
 
-Look for `Reference/main_contract` in the JSON summary. It has both a proof and a separation. The original definition admits index 1, but the theorem only requires index 0. An edit that rejects 1 keeps the theorem and breaks the reference. [Walk through the two results](docs/theory.md#why-a-proved-reading-can-also-have-a-separation).
+Look for `Reference/main_contract` in the JSON summary. It has both a proof and a separation. The original definition admits index 1, but the theorem only requires index 0. An edit that rejects 1 keeps the theorem and breaks the reference. [Walk through the two results](https://github.com/pae-labs/Refuto/blob/main/docs/theory.md#why-a-proved-reading-can-also-have-a-separation).
 
 ## Test your project
 
-Run `lake build` in the project. Give the module before the colon and the full Lean name after it. For example, to test `Foo.main` in module `Foo.Basic`, run
+Install the Lean toolchain in your project's `lean-toolchain` file. Check the project root and build the project before testing.
+
+```bash
+export REFUTO_STAGE0_RUNTIME=bwrap
+refuto check-toolchain /path/to/project
+(cd /path/to/project && lake build)
+```
+
+To check an optional agent CLI, add `--agent codex`, `--agent claude-code` or `--agent omp` to `refuto check-toolchain`. Without the environment variable, project jobs use Docker and require the [base image](https://github.com/pae-labs/Refuto/blob/main/scripts/stage0-container.sh). Proof checking always uses bubblewrap. See [toolchain diagnostics](https://github.com/pae-labs/Refuto/blob/main/docs/pipeline.md#toolchain-diagnostics).
+
+Give the module before the colon and the full Lean name after it. For example, to test `Foo.main` in module `Foo.Basic`, run
 
 ```bash
 refuto test /path/to/project --target Foo.Basic:Foo.main --dry-run
 refuto test /path/to/project --target Foo.Basic:Foo.main --run-dir /path/to/new-run
 ```
 
-Choose a fresh run directory outside the project. Omit `--target` to test the entries of a project's [comparator.json](tests/fixtures/lake/minimal/minimal/comparator.json). Without a reference, a proved theorem gets only the hypotheses check. Mechanical search is the default and requires no model account.
+Choose a fresh run directory outside the project. Omit `--target` to test the entries of a project's [comparator.json](https://github.com/pae-labs/Refuto/blob/main/src/refuto/examples/minimal/minimal/comparator.json). Without a reference, a proved theorem gets only the hypotheses check. Mechanical search is the default and requires no model account.
 
-- [Project inputs, Python API, results and replay](docs/pipeline.md)
-- [Worked command examples and reference authoring](src/refuto/skills/refuto-test/SKILL.md)
-- [Development and testing](CONTRIBUTING.md)
+- [Project inputs, Python API, results and replay](https://github.com/pae-labs/Refuto/blob/main/docs/pipeline.md)
+- [Worked command examples and reference authoring](https://github.com/pae-labs/Refuto/blob/main/src/refuto/skills/refuto-test/SKILL.md)
+- [Development and testing](https://github.com/pae-labs/Refuto/blob/main/CONTRIBUTING.md)
 
-Released under the [MIT license](LICENSE).
+Released under the [MIT license](https://github.com/pae-labs/Refuto/blob/main/LICENSE).

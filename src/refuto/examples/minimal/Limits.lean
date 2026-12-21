@@ -3,7 +3,7 @@
 import Minimal.Challenge
 
 /-!
-A second reading of the minimal fixture (tests/fixtures/lake/minimal), for the cases where a test stops short
+A second reading of the minimal fixture (src/refuto/examples/minimal), for the cases where a test stops short
 rather than finds something; limits.json binds both claims to `Minimal.bounded`.
 
 * `even_unfolds` restates the release's `IsEven`, so step 2 holds at every number and its search runs until its

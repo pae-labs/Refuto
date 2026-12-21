@@ -62,11 +62,11 @@ def built_fixture(tmp_path: Path) -> Path:
     return root
 
 
-MINIMAL: Path = FIXTURES / "lake" / "minimal"
+MINIMAL: Path = Path(__file__).resolve().parents[1] / "src/refuto/examples/minimal"
 
 
 def built_minimal(tmp_path: Path, *, with_tactic_modules: bool = False) -> Path:
-    """A copy of `fixtures/lake/minimal` with its Lake project `minimal/` built: the project, its reference
+    """A copy of `src/refuto/examples/minimal` with its Lake project `minimal/` built: the project, its reference
     (`Reference.lean`, `references.json`) and its edit recipe (`edits/minimal.toml`), outside the checkout."""
     root = tmp_path / "minimal-fixture"
     shutil.copytree(MINIMAL, root)

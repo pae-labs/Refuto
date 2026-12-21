@@ -12,7 +12,8 @@ from refuto.audit import project, report
 def test_only_project_commands_and_the_worker_are_registered() -> None:
     root = get_command(cli.create_app())
     assert set(root.commands) == {
-        "test", "result", "replay", "rederive", "skill", "cache", "audit", "report", "audit-subject",
+        "example", "check-toolchain", "test", "result", "replay", "rederive", "skill", "cache", "audit", "report",
+        "audit-subject",
     }
     assert root.commands["audit-subject"].hidden
 

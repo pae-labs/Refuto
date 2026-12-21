@@ -35,14 +35,17 @@ A missing prerequisite is an input error (exit 2) that names it, before anything
 
 ## Running the examples
 
-Every command in a `bash` block below runs on a fixture project, and Refuto's test suite runs each of them in
-order. To follow along, copy
-`tests/fixtures/lake/minimal/` from the Refuto repository, build its Lake project, and run every command from the
-copied directory:
+The installed package includes the example project. Copy it to a fresh directory, check the toolchain and
+build it. Run the remaining commands from the copied directory.
 
 ```text
-cp -r tests/fixtures/lake/minimal /some/scratch/fixture
-cd /some/scratch/fixture/minimal && lake build && cd ..
+export REFUTO_STAGE0_RUNTIME=bwrap
+example=$(mktemp -d)
+refuto example "$example/fixture"
+cd "$example/fixture"
+elan toolchain install "$(cat minimal/lean-toolchain)"
+refuto check-toolchain minimal
+(cd minimal && lake build)
 ```
 
 The directory holds the Lake project `minimal/`, a reference `Reference.lean` with its binding manifest

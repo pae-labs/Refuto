@@ -13,13 +13,16 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
 from collections.abc import Mapping
+from email.parser import BytesParser
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
-from conftest import STAGE0_ELAN, built_fixture, built_minimal
+from conftest import MINIMAL, STAGE0_ELAN, built_fixture, built_minimal, lake_build
 
 REPO: Path = Path(__file__).resolve().parents[2]
 SYSTEM_PATH: str = "/usr/bin:/bin"  # git, taskset, bwrap; no agent CLI
@@ -47,15 +50,24 @@ def _quiet_env() -> dict[str, str]:
 
 
 @pytest.fixture(scope="module")
-def installed(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The `bin` directory of a fresh environment with only the wheel built from this checkout."""
+def distribution(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """CI supplies the exact files to publish. Local tests build a fresh pair."""
+    if "REFUTO_TEST_DIST" in os.environ:
+        return Path(os.environ["REFUTO_TEST_DIST"]).resolve()
+    dist = tmp_path_factory.mktemp("dist")
+    subprocess.run([_uv(), "build", "--out-dir", str(dist), str(REPO)],
+                   cwd=dist, env=_quiet_env(), check=True, capture_output=True)
+    return dist
+
+
+@pytest.fixture(scope="module")
+def installed(tmp_path_factory: pytest.TempPathFactory, distribution: Path) -> Path:
+    """The `bin` directory of a fresh environment with the candidate wheel installed."""
     uv = _uv()
     root = tmp_path_factory.mktemp("install")
     assert not root.resolve().is_relative_to(REPO)
     quiet = _quiet_env()
-    subprocess.run([uv, "build", "--wheel", "--out-dir", str(root / "dist"), str(REPO)],
-                   cwd=root, env=quiet, check=True, capture_output=True)
-    [wheel] = (root / "dist").glob("refuto-*.whl")
+    [wheel] = distribution.glob("refuto-*.whl")
     subprocess.run([uv, "venv", "--python", sys.executable, str(root / "venv")],
                    cwd=root, env=quiet, check=True, capture_output=True)
     subprocess.run([uv, "pip", "install", "--python", str(root / "venv" / "bin" / "python"), str(wheel)],
@@ -84,6 +96,41 @@ def _tree(root: Path) -> dict[str, tuple[int, str]]:
         elif path.is_file():
             found[str(path.relative_to(root))] = (info.st_mode, hashlib.sha256(path.read_bytes()).hexdigest())
     return found
+
+
+def test_distribution_contains_the_documented_inputs(distribution: Path) -> None:
+    [source] = distribution.glob("refuto-*.tar.gz")
+    [wheel] = distribution.glob("refuto-*.whl")
+    with tarfile.open(source) as archive:
+        paths = {Path(name).relative_to(source.name.removesuffix(".tar.gz")).as_posix()
+                 for name in archive.getnames()}
+        assert {"docs/theory.md", "docs/pipeline.md", "uv.lock", ".python-version", "CONTRIBUTING.md",
+                "scripts/check-toolchain.sh", "scripts/stage0-container.sh", "scripts/stage0.Dockerfile",
+                "src/refuto/examples/minimal/references.json", "tests/install/test_wheel.py"} <= paths
+        assert not any(".lake" in Path(name).parts for name in paths)
+    with ZipFile(wheel) as package:
+        [metadata] = [name for name in package.namelist() if name.endswith(".dist-info/METADATA")]
+        description = BytesParser().parsebytes(package.read(metadata))
+        assert "Repository, https://github.com/pae-labs/Refuto.git" in description.get_all("Project-URL", [])
+        readme = description.get_payload(decode=True).decode()
+        assert "pip install refuto" in readme and "refuto example " in readme
+        assert "](docs/" not in readme and "](tests/" not in readme
+        assert not any(".lake" in Path(name).parts for name in package.namelist())
+
+
+def test_example_copies_the_installed_project_once(installed: Path, tmp_path: Path) -> None:
+    env = _env(installed, tmp_path / "home")
+    dest = tmp_path / "my example"
+    command = [installed / "refuto", "example", dest]
+    got = _run(command, env, tmp_path)
+    assert got.returncode == 0 and got.stdout.strip() == str(dest), got.stderr
+    # A source archive and a wheel can assign different file modes to identical sources.
+    expected = {name: digest for name, (_, digest) in _tree(MINIMAL).items() if ".lake" not in Path(name).parts}
+    assert {name: digest for name, (_, digest) in _tree(dest).items()} == expected
+    (dest / "Reference.lean").write_text("-- local changes\n")
+    again = _run(command, env, tmp_path)
+    assert again.returncode == 2 and "already exists" in again.stderr
+    assert (dest / "Reference.lean").read_text() == "-- local changes\n"
 
 
 def test_the_installed_package_and_its_lean_helpers_come_from_the_wheel(installed: Path, tmp_path: Path) -> None:
@@ -201,10 +248,15 @@ def test_the_installed_wheel_audits_and_replays_a_git_project(installed: Path, t
 @pytest.mark.parametrize("guarded", [False, True], ids=["recipe", "guarded"])
 def test_the_installed_wheel_tests_the_minimal_fixture(installed: Path, tmp_path: Path, guarded: bool) -> None:
     """Both a standalone recipe and automatic edits work on a Lean core project."""
-    fixture = built_minimal(tmp_path)
-    before = _tree(fixture / "minimal")
     env = _env(installed, tmp_path / "home", ELAN_HOME=str(STAGE0_ELAN), REFUTO_STAGE0_RUNTIME="bwrap",
                REFUTO_STAGE0_WORK=str(tmp_path / "work"))
+    fixture = tmp_path / "example"
+    copied = _run([installed / "refuto", "example", fixture], env, tmp_path)
+    assert copied.returncode == 0, copied.stderr
+    checked = _run([installed / "refuto", "check-toolchain", "minimal"], env, fixture)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    lake_build(fixture / "minimal", base=())
+    before = _tree(fixture / "minimal")
     out = tmp_path / "out"
     edits = ["--guarded-edits"] if guarded else ["--edits", "edits/minimal.toml"]
     argv: list[str | Path] = ["test", "minimal", "--reference", "references.json", *edits, "-t", "60s",

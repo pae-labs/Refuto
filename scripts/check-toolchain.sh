@@ -18,4 +18,4 @@ if ! python=$(cd "$root" && uv python find --no-python-downloads); then
     exit 1
 fi
 exec uv run --quiet --project "$root" --isolated --locked --no-dev --no-python-downloads \
-    --python "$python" -- python -I "$root/scripts/check_toolchain.py" "$@"
+    --python "$python" -- refuto check-toolchain "$@"

@@ -1,7 +1,7 @@
 """The shipped agent skill, `refuto/skills/refuto-test/SKILL.md`, and every command it shows.
 
 SKILL.md is read line by line: each fenced `bash` block is a list of `refuto` commands, run from a copy of the
-minimal Lake fixture (tests/fixtures/lake/minimal) in the order they appear. A line `# expect exit N` sets the exit
+minimal Lake fixture (src/refuto/examples/minimal) in the order they appear. A line `# expect exit N` sets the exit
 code of the next command (default 0). A `refuto test` command carries `--dry-run`, so that it starts no search,
 unless a later command reads its `--run-dir`: that run is the one the later commands read, so it runs as written.
 

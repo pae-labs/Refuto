@@ -1,8 +1,8 @@
 # What a Refuto finding establishes
 
-The [example project](../tests/fixtures/lake/minimal) proves that the product of two consecutive natural numbers is even. The same argument also proves that 3 is “even” by the project's definition.
+The [example project](../src/refuto/examples/minimal) proves that the product of two consecutive natural numbers is even. The same argument also proves that 3 is “even” by the project's definition.
 
-The reason is in [one line of Lean](../tests/fixtures/lake/minimal/minimal/Minimal/Defs.lean). The project calls a number even if the remainder after division by 2 is **at most 1**. Every natural number passes that test. The usual definition requires the remainder to be **exactly 0**.
+The reason is in [one line of Lean](../src/refuto/examples/minimal/minimal/Minimal/Defs.lean). The project calls a number even if the remainder after division by 2 is **at most 1**. Every natural number passes that test. The usual definition requires the remainder to be **exactly 0**.
 
 Refuto can get Lean to prove that the project's rule accepts 3. A reader checks whether the author meant ordinary evenness. If so, 3 is a counterexample to the claim that the definition captures what the author meant.
 
@@ -43,7 +43,7 @@ Step 1 asks Lean to prove consequences of the theorem's wording. These extra que
 
 ### Contradictory hypotheses
 
-The [example theorem](../tests/fixtures/lake/minimal/minimal/Minimal/Solution.lean) says that any natural number less than 2 and greater than 5 is even.
+The [example theorem](../src/refuto/examples/minimal/minimal/Minimal/Solution.lean) says that any natural number less than 2 and greater than 5 is even.
 
 ```lean
 theorem bounded (n : Nat) (h₁ : n < 2) (h₂ : 5 < n) : IsEven n := by omega
@@ -75,7 +75,7 @@ A hypothesis can simply repeat the conclusion (`restates`), suffice on its own (
 
 ## How a reference tests a definition
 
-Step 2 checks a property of the original definition. The [example reference](../tests/fixtures/lake/minimal/Reference.lean) says “3 is not even.” Lean writes “not” as `¬`.
+Step 2 checks a property of the original definition. The [example reference](../src/refuto/examples/minimal/Reference.lean) says “3 is not even.” Lean writes “not” as `¬`.
 
 ```lean
 theorem three_not_even : ¬ Minimal.IsEven 3 := sorry
@@ -83,7 +83,7 @@ theorem three_not_even : ¬ Minimal.IsEven 3 := sorry
 
 The placeholder `sorry` tells Refuto which proposition to test. A proof that depends on that placeholder cannot serve as evidence. Refuto asks for a separate proof that the claim leads to a contradiction. Since `3 % 2 = 1` and `1 ≤ 1`, the project's definition accepts 3. This is a direct discrepancy at the original definition.
 
-The [manifest](../tests/fixtures/lake/minimal/references.json) binds this test to `Minimal.bounded`. That association selects claims to check. It does not require 3 to satisfy the theorem's bounds.
+The [manifest](../src/refuto/examples/minimal/references.json) binds this test to `Minimal.bounded`. That association selects claims to check. It does not require 3 to satisfy the theorem's bounds.
 
 In agent mode, Refuto can also try to prove a definition claim that it could not refute. A proof covers exactly the property and domain written in the reference. A proof about all natural numbers covers infinitely many inputs, but a reference that copied the project's `≤ 1` mistake would still pass. [Write the reference independently](pipeline.md#the-reference-oracle-format) to reduce that risk.
 
@@ -101,7 +101,7 @@ There is a separate case when a proof relies on extra axioms and the user suppli
 
 ### When the statement is proved
 
-The [example solution](../tests/fixtures/lake/minimal/minimal/Minimal/Solution.lean) makes two promises. It says that products of consecutive numbers are even and that index 0 is allowed. The reference claim `main_contract` adds a requirement about index 1.
+The [example solution](../src/refuto/examples/minimal/minimal/Minimal/Solution.lean) makes two promises. It says that products of consecutive numbers are even and that index 0 is allowed. The reference claim `main_contract` adds a requirement about index 1.
 
 | Claim | Product is even | Index 0 allowed | Index 1 allowed |
 | --- | --- | --- | --- |
@@ -116,7 +116,7 @@ Why doesn't proving equivalence settle the question? One direction, “if R then
 
 The project defines `Admissible n` as `n ≤ 10`. Index 1 qualifies because 1 is at most 10. Lean can combine this calculation with the theorem to prove the reference. In the report, a “proved reading” means a proof of this formal transcription.
 
-Now change the rule to reject just 1. The [edit recipe](../tests/fixtures/lake/minimal/edits/minimal.toml) calls this change `admissible-reject-1`. The theorem still holds because it requires only index 0. The reference fails. That combination is a **separation**.
+Now change the rule to reject just 1. The [edit recipe](../src/refuto/examples/minimal/edits/minimal.toml) calls this change `admissible-reject-1`. The theorem still holds because it requires only index 0. The reference fails. That combination is a **separation**.
 
 | Reference claim | Original rule | Rule that rejects 1 |
 | --- | --- | --- |

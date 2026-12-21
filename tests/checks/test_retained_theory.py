@@ -1,6 +1,6 @@
 """Retained theories in a run (#235): `--theory main` keeps a separation that `module` rejects.
 
-The minimal Lake fixture (tests/fixtures/lake/minimal) gets one more theorem in its solution module,
+The minimal Lake fixture (src/refuto/examples/minimal) gets one more theorem in its solution module,
 `Minimal.one_admissible : Admissible 1`, which nothing else uses. The recipe's guarded edit `Admissible 1 = False`
 breaks its proof and leaves the published proof of `Minimal.main` intact. Under `module` every theorem of the
 recompiled solution module must still compile, so the edit does not survive. Under `main` and `interface` the
