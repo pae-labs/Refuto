@@ -1,5 +1,9 @@
 # Refuto
 
+[![CI](https://github.com/pae-labs/Refuto/actions/workflows/ci.yml/badge.svg)](https://github.com/pae-labs/Refuto/actions/workflows/ci.yml)
+[![Release](https://github.com/pae-labs/Refuto/actions/workflows/release.yml/badge.svg)](https://github.com/pae-labs/Refuto/actions/workflows/release.yml)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.29792-b31b1b.svg)](https://arxiv.org/abs/2612.29792)
+
 Refuto tests whether a Lean 4 formalization captures its intended mathematical claim. A proof that assumes both `n < 2` and `5 < n` can pass Lean's checks even though no natural number meets both conditions. Refuto can produce a Lean proof of that contradiction.
 
 Start with a built Lake project to check a theorem's assumptions or look for a counterexample to an open conjecture. To compare a proved theorem with a manuscript, write the claims you expect the project to satisfy in a separate Lean file called a reference.
