@@ -20,6 +20,8 @@ Refuto sets the goal before asking a prover to work on it. For `three_not_even`,
 
 Mechanical search is the default. It tries small examples, samples inputs by type and runs built-in Lean proof procedures called tactics. An optional agent can propose tactics for a fixed goal and use Lean's diagnostics to revise them. Refuto checks submissions in isolation. A fresh Lean process reconstructs the goal and checks the proof, including which axioms it depends on. An agent's explanation cannot change the verdict.
 
+The statement proof search works with Lean core. If the project's search path contains a compiled `Mathlib.Tactic.Tauto` or `Aesop` module, Refuto also tries the corresponding `tauto` or `aesop` tactic. The run records this choice in `plan.json` so replay reconstructs the same proof. Imports that the project or reference requests explicitly still need to be available.
+
 This relies on the project build, Refuto's rules for constructing goals, Lean's kernel and the axiom check. Recording hashes lets Refuto detect changes to the compiled files. It does not independently establish that the build was correct. [The other audit premises](theory.md#what-lean-checks) concern the meaning of the claim and the evidence a reviewer brings.
 
 ## Toolchain diagnostics
@@ -101,13 +103,20 @@ theory = "module"
 
 [[edits]]
 sample = "edits/minimal.toml"
+selection = "hand"
 ```
 
-The [configuration models](../src/refuto/audit/config.py) define the accepted fields. `test` also accepts `--config`. Specify each setting in one place. For example, supplying `--reference` when the configuration already sets `subjects.references` is an input error. Use `refuto result` to read the test verdict of a completed or interrupted audit.
+The [configuration models](../src/refuto/audit/config.py) define the accepted fields. `test` also accepts `--config`. Specify each setting in one place. For example, supplying `--reference` when the configuration already sets `subjects.references` is an input error.
+
+A project audit prints the path to `report.json` and returns the [test verdict](#what-does-a-test-result-mean). CI can use that exit code directly. For example, running the configuration above on the example project exits 1 because the checks found discrepancies. A successful `--dry-run` exits 0. Use `refuto result ../audit --json` to inspect a completed or interrupted audit.
 
 ### Which theorems must an edit keep?
 
-Use `--edits` to supply a [recipe](../tests/fixtures/lake/minimal/edits/minimal.toml) or `--guarded-edits` to have Refuto propose changes to a predicate at individual inputs. `--theory` determines which theorems must survive.
+Use `--edits` to run the hand-written changes in a [single recipe](../tests/fixtures/lake/minimal/edits/minimal.toml). The Python `TestRequest.edits` field works the same way. Use `--guarded-edits` to have Refuto propose changes to a predicate at individual inputs.
+
+In a TOML configuration, `selection = "hand"` reads only the recipe. Choose `"generated"` for the companion catalog or `"all"` for both. These last two choices require `generated/<recipe-name>.toml` beside the recipe. If you omit `selection`, Refuto includes the catalog when present and accepts a standalone recipe containing hand-written edits when absent.
+
+`--theory` determines which theorems must survive.
 
 | Theory | Required theorems |
 | --- | --- |
@@ -153,7 +162,7 @@ Request validation uses Pydantic. Planning and execution report input errors thr
 
 ## What does a test result mean?
 
-`refuto test` and `refuto result` return the same exit code for the same run. With `--json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
+`refuto test`, `refuto audit` and `refuto result` use the same exit codes for project runs. With `test --json` or `result --json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
 
 | Exit | Interpretation |
 | --- | --- |

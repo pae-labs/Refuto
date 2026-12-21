@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -176,12 +177,16 @@ def test_the_installed_wheel_audits_and_replays_a_git_project(installed: Path, t
         "bwrap", str(work), (project / "lean-toolchain").read_text().strip())
 
     got = _run([installed / "refuto", "audit", project, "--config", config, "--run-dir", out], env, tmp_path)
-    assert got.returncode == 0, got.stdout + got.stderr
+    assert got.returncode == 1, got.stdout + got.stderr
+    assert got.stdout.strip() == str(out / "report.json")
+    result = _run([installed / "refuto", "result", out, "--json"], env, tmp_path)
+    assert result.returncode == got.returncode == json.loads(result.stdout)["exit_code"]
     report = json.loads((out / "report.json").read_text())
     [opened] = report["open_statements"]
     assert (opened["subject"], opened["refute"]) == ("Fixture.false_claim", "refuted")
     assert opened["certificate"] is not None
-    assert json.loads((out / "run-info.json").read_text())["refuto_commit"] == "refuto 0.1.0"
+    version = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
+    assert json.loads((out / "run-info.json").read_text())["refuto_commit"] == f"refuto {version}"
     project_record = json.loads((out / "project.json").read_text())
     assert project_record["project"]["git_commit"] is not None and project_record["project"]["git_dirty"] is False
 
@@ -193,15 +198,16 @@ def test_the_installed_wheel_audits_and_replays_a_git_project(installed: Path, t
 
 
 @pytest.mark.lean
-def test_the_installed_wheel_tests_the_minimal_fixture(installed: Path, tmp_path: Path) -> None:
-    """`refuto test` from the wheel, with a reference and the published guarded edits, finds
-    something in every step of the minimal fixture, loads no dataset driver, and its run replays."""
+@pytest.mark.parametrize("guarded", [False, True], ids=["recipe", "guarded"])
+def test_the_installed_wheel_tests_the_minimal_fixture(installed: Path, tmp_path: Path, guarded: bool) -> None:
+    """Both a standalone recipe and automatic edits work on a Lean core project."""
     fixture = built_minimal(tmp_path)
     before = _tree(fixture / "minimal")
     env = _env(installed, tmp_path / "home", ELAN_HOME=str(STAGE0_ELAN), REFUTO_STAGE0_RUNTIME="bwrap",
                REFUTO_STAGE0_WORK=str(tmp_path / "work"))
     out = tmp_path / "out"
-    argv: list[str | Path] = ["test", "minimal", "--reference", "references.json", "--guarded-edits", "-t", "60s",
+    edits = ["--guarded-edits"] if guarded else ["--edits", "edits/minimal.toml"]
+    argv: list[str | Path] = ["test", "minimal", "--reference", "references.json", *edits, "-t", "60s",
                               "--jobs", "4", "--run-dir", out, "--json"]
     # The console script's own process runs every subject (one worker); the probe runs it and lists the
     # dataset modules it loaded.
@@ -214,8 +220,8 @@ def test_the_installed_wheel_tests_the_minimal_fixture(installed: Path, tmp_path
             ("Minimal.bounded", "definitions", "refute", "finding", "Reference/three_not_even"),
             ("Minimal.main", "statement", "prove", "proved", "Reference/main_weak"),
             ("Minimal.main", "statement", "separate", "finding", "Reference/main_contract")} <= rows
-    # The separation comes from a guarded edit Refuto screened itself, not from the identity row.
-    separated = [e for e in summary["edits"] if e["source"] == "guarded" and e["separations"] == ["survivor"]]
+    source = "guarded" if guarded else "hand"
+    separated = [e for e in summary["edits"] if e["source"] == source and e["separations"] == ["survivor"]]
     assert separated and all(e["edit"] != "identity" for e in separated)
 
     result = _run([installed / "refuto", "result", out, "--json"], env, tmp_path)
@@ -224,6 +230,8 @@ def test_the_installed_wheel_tests_the_minimal_fixture(installed: Path, tmp_path
     # A published-guarded witness is counted as unsupported; every other claimed proof checks.
     assert replayed.returncode == 0, replayed.stdout + replayed.stderr
     assert "0 failed" in replayed.stderr and "unsupported" in replayed.stderr
+    if not guarded:
+        assert "0 failed, 0 unsupported" in replayed.stderr.splitlines()[0]
     assert _tree(fixture / "minimal") == before
 
 

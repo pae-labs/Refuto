@@ -74,14 +74,16 @@ NOT_PROVED: str = 'fail "refuto: not proved"'
 HEARTBEATS: int = 100000  # budget of one tactic step, in the unit of `maxHeartbeats`
 TIMEOUT: float = 900  # seconds for one claim's file
 PROJECTED_EVIDENCE: str = "Refuto.Checker.designated"
-# Tactic modules beyond the solution's own imports. Every pinned release builds on Mathlib.
-TACTIC_IMPORTS: tuple[str, ...] = ("Mathlib.Tactic.Tauto", "Aesop")
+# Pinned releases use both. Project runs select the compiled modules during planning.
+OPTIONAL_TACTICS: dict[str, str] = {"Mathlib.Tactic.Tauto": "tauto", "Aesop": "aesop"}
+TACTIC_IMPORTS: tuple[str, ...] = tuple(OPTIONAL_TACTICS)
 
 type ProofOutcome = Literal["proved", "not-proved", "undetermined", "not-tried"]
 type BindingKey = tuple[str, str, str]
 
 
-def steps(decl: str, conjunct: dispatch.Conjunct | None = None) -> list[str]:
+def steps(decl: str, conjunct: dispatch.Conjunct | None = None, *,
+          tactic_imports: tuple[str, ...] = TACTIC_IMPORTS) -> list[str]:
     """The fixed chain, cheapest first. Each step may use the published declaration, or for a
     conjunct claim the projection of it that proves the conjunct."""
     term = f"@{decl}" if conjunct is None else conjunct.proof(decl)
@@ -94,12 +96,15 @@ def steps(decl: str, conjunct: dispatch.Conjunct | None = None) -> list[str]:
         f"(simp [{lemma}])",
         f"(intros; simp_all [{lemma}])",
         f"(have h := {term}; intros; simp_all)",
-        f"(have h := {term}; tauto)",
-        f"(have h := {term}; aesop)",
+        *[f"(have h := {term}; {tactic})" for tactic in optional_tactics(tactic_imports)],
     ]
 
 
-def entailment_steps() -> list[str]:
+def optional_tactics(imports: tuple[str, ...]) -> list[str]:
+    return [tactic for module, tactic in OPTIONAL_TACTICS.items() if module in imports]
+
+
+def entailment_steps(tactic_imports: tuple[str, ...] = TACTIC_IMPORTS) -> list[str]:
     """The fixed chain for `S → R` when `Decl` uses foreign axioms and its proof term may not be cited."""
     return [
         "(intro refuto_h; exact refuto_h)",
@@ -108,8 +113,7 @@ def entailment_steps() -> list[str]:
         "(intro refuto_h; intros; simpa using refuto_h)",
         "(intro refuto_h; simp [refuto_h])",
         "(intro refuto_h; intros; simp_all)",
-        "(intro refuto_h; tauto)",
-        "(intro refuto_h; aesop)",
+        *[f"(intro refuto_h; {tactic})" for tactic in optional_tactics(tactic_imports)],
     ]
 
 
@@ -127,12 +131,17 @@ class Job(_Record):
     solution_module: str
     theorem: str
     challenge_modules: tuple[str, ...]
+    tactic_imports: tuple[str, ...] = TACTIC_IMPORTS
     conjunct: dispatch.Conjunct | None = None  # for a conjunct claim: the conjunct of `theorem` it compares
     # Other published challenge modules the reference imports, each with the solution module that replaces it.
     other_challenges: tuple[tuple[str, str], ...] = ()
     # Foreign axioms of a referenced unproved target: prove `S → R` without citing `theorem`'s proof term.
     foreign_axioms: tuple[str, ...] = Field(default=(), exclude_if=lambda axioms: not axioms)
     universes: int = Field(default=0, ge=0, exclude_if=lambda n: n == 0)
+
+    def imports(self, ts: targets.TargetSet) -> list[str]:
+        return imports_with_solution(ts.imports, self.challenge_modules, self.solution_module,
+                                     dict(self.other_challenges), tactic_imports=self.tactic_imports)
 
 
 class ProvedRecord(_Record):
@@ -173,7 +182,8 @@ class ProvedReport(_Record):
 
 
 def imports_with_solution(imports: list[str], challenges: tuple[str, ...], solution: str,
-                          others: Mapping[str, str] | None = None) -> list[str]:
+                          others: Mapping[str, str] | None = None, *,
+                          tactic_imports: tuple[str, ...] = TACTIC_IMPORTS) -> list[str]:
     """The reference's imports with the binding's challenge modules replaced by its solution module,
     and each other challenge module in `others` by the solution module given for it.
 
@@ -183,7 +193,7 @@ def imports_with_solution(imports: list[str], challenges: tuple[str, ...], solut
         raise ValueError(f"the reference imports none of the challenges {challenges}")
     replace = others or {}
     kept = [replace.get(module, module) for module in imports if module not in challenges]
-    return list(dict.fromkeys([*TACTIC_IMPORTS, solution, *kept]))
+    return list(dict.fromkeys([*tactic_imports, solution, *kept]))
 
 
 def solutions_of(declarations: Iterable[Declaration], upstream: str) -> dict[str, str]:
@@ -220,9 +230,7 @@ def preamble(ts: targets.TargetSet, job: Job, reading: str | None = None) -> str
 
     `reading` is the text of Reading.lean, the current one unless given (an archived certificate
     inlines the one it was written with, archived.READINGS)."""
-    imports = "".join(f"import {m}\n"
-                      for m in ["Lean", *imports_with_solution(ts.imports, job.challenge_modules,
-                                                               job.solution_module, dict(job.other_challenges))])
+    imports = "".join(f"import {m}\n" for m in ["Lean", *job.imports(ts)])
     reading_text = targets.READING.read_text() if reading is None else reading
     parts = ([reading_text, ENTAILMENT.read_text(), STEP.read_text()] if job.foreign_axioms
              else [reading_text, STEP.read_text(), USES.read_text()])
@@ -238,8 +246,7 @@ def _reading_type(job: Job, applied: str = "") -> str:
 def proof_job(ts: targets.TargetSet, job: Job, *, unfold: tuple[str, ...] = (),
               forbidden_modules: tuple[str, ...] = ()) -> ProofJob:
     """A tagged check uses this job's existing reading and published proof context."""
-    imports = imports_with_solution(ts.imports, job.challenge_modules, job.solution_module,
-                                    dict(job.other_challenges))
+    imports = job.imports(ts)
     levels = [f"refuto_u{n}" for n in range(job.universes)]
     declared = f"\nuniverse {' '.join(levels)}\n" if levels else ""
     applied = f".{{{', '.join(levels)}}}" if levels else ""
@@ -251,7 +258,8 @@ def proof_job(ts: targets.TargetSet, job: Job, *, unfold: tuple[str, ...] = (),
         source += f"\ntheorem {evidence} : type_of% ({projection}) := {projection}\n"
 
     def chain(heartbeats: int) -> list[str]:
-        tactics = entailment_steps() if evidence is None else steps(evidence)
+        tactics = (entailment_steps(job.tactic_imports) if evidence is None
+                   else steps(evidence, tactic_imports=job.tactic_imports))
         return [f"fuzz_step {heartbeats} ({tactic})" for tactic in tactics]
 
     target = next(t for t in ts.targets if targets.claim_name(ts, t) == job.claim)
@@ -266,7 +274,8 @@ def render(ts: targets.TargetSet, job: Job) -> str:
     """One standalone file: the reference against the solution, the attempt, and its reports."""
     ns = namespace(ts, job.claim)
     name = theorem_name(ts, job.claim)
-    tactics = entailment_steps() if job.foreign_axioms else steps(job.theorem, job.conjunct)
+    tactics = (entailment_steps(job.tactic_imports) if job.foreign_axioms
+               else steps(job.theorem, job.conjunct, tactic_imports=job.tactic_imports))
     chain = [f"fuzz_step {HEARTBEATS} ({tactic})" for tactic in tactics]
     alts = "".join(f"    | {alt}\n" for alt in [*chain, NOT_PROVED])
     total = HEARTBEATS * (1 + len(chain))
@@ -307,8 +316,7 @@ def _unbuilt(up: Package, local: list[str]) -> list[str]:
 
 def file_imports(job: Job, *, label: str | None = None) -> list[str]:
     """The imports of the claim's file."""
-    return imports_with_solution(targets.oracle(job.path, upstream=label).imports, job.challenge_modules,
-                                 job.solution_module, dict(job.other_challenges))
+    return job.imports(targets.oracle(job.path, upstream=label))
 
 
 def _not_tried(job: Job, lean: Lean, out: Path, current: Mapping[str, bool],
@@ -318,7 +326,7 @@ def _not_tried(job: Job, lean: Lean, out: Path, current: Mapping[str, bool],
                 solution_module=job.solution_module, theorem=job.theorem, conjunct=job.conjunct)
     label = lean.up.label if isinstance(lean.up, Project) else None
     ts = targets.oracle(job.path, upstream=label)
-    imports = imports_with_solution(ts.imports, job.challenge_modules, job.solution_module, dict(job.other_challenges))
+    imports = job.imports(ts)
     if label is not None:
         if local_artifacts is None:
             local_artifacts = project_imports(lean, out, imports)
@@ -483,6 +491,7 @@ def _agent_records(work: list[Job], leans: dict[str, Lean], out: Path, current: 
 
 def jobs_of(manifest: Path, shapes_file: Path, inventory: Inventory, subset: bool, *,
             label: str | None = None,
+            tactic_imports: tuple[str, ...] = TACTIC_IMPORTS,
             foreign_axioms: Mapping[BindingKey, tuple[str, ...]] | None = None) -> list[Job]:
     """Every statement claim the manifest selects, once per (reference file, claim)."""
     references, sources = bindings.read_references(manifest, inventory, subset, label=label)
@@ -510,7 +519,7 @@ def jobs_of(manifest: Path, shapes_file: Path, inventory: Inventory, subset: boo
                 other_challenges=other_challenges(imports, published[ref.key()].challenge_modules,
                                                   solutions[ref.upstream]),
                 foreign_axioms=(foreign_axioms or {}).get(ref.key(), ()),
-                universes=claim.universes)
+                universes=claim.universes, tactic_imports=tactic_imports)
     return [jobs[key] for key in sorted(jobs)]
 
 
@@ -536,16 +545,18 @@ def run(manifest: Path, shapes_file: Path, out: Path, jobs: int, *, subset: bool
 
 def project_jobs(references: Path, shapes: Path, *, label: str, declarations: Sequence[Declaration],
                  only: Collection[BindingKey],
+                 tactic_imports: tuple[str, ...] = TACTIC_IMPORTS,
                  foreign_axioms: Mapping[BindingKey, tuple[str, ...]] | None = None) -> list[Job]:
     """The claims `run_project` attempts for the bindings `only`."""
     inventory = Inventory(release_commits={label: ""}, declarations=list(declarations))
     return [job for job in jobs_of(references, shapes, inventory, subset=True, label=label,
-                                   foreign_axioms=foreign_axioms)
+                                   foreign_axioms=foreign_axioms, tactic_imports=tactic_imports)
             if (job.upstream, job.solution_module, job.theorem) in only]
 
 
 def run_project(references: Path, shapes: Path, out: Path, jobs: int, *, project: Project,
                 declarations: Sequence[Declaration], only: Collection[BindingKey],
+                tactic_imports: tuple[str, ...] = TACTIC_IMPORTS,
                 agents: GoalAgents | None = None,
                 foreign_axioms: Mapping[BindingKey, tuple[str, ...]] | None = None) -> None:
     """Attempt the requested bindings using one project's existing build; with `agents` (an agent-mode audit)
@@ -553,7 +564,7 @@ def run_project(references: Path, shapes: Path, out: Path, jobs: int, *, project
     label = project.label
     commits = {label: ""}
     work = project_jobs(references, shapes, label=label, declarations=declarations, only=only,
-                        foreign_axioms=foreign_axioms)
+                        foreign_axioms=foreign_axioms, tactic_imports=tactic_imports)
     if out.resolve().is_relative_to(project.root.resolve()):
         raise ValueError(f"{out}: output must be outside the project")
     out.mkdir(parents=True, exist_ok=False)

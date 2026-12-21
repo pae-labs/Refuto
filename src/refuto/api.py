@@ -100,7 +100,7 @@ class TestRequest(BaseModel):
     toolchain: str | None = Field(default=None, min_length=1)
     import_dirs: tuple[Path, ...] = ()
     reference: Path | None = None  # a .lean reference file or a JSON binding manifest
-    edits: tuple[Path, ...] = ()  # edit recipes
+    edits: tuple[Path, ...] = ()  # hand-written recipes. Use config.edits to select generated catalogs.
     guarded_edits: bool = False
     steps: tuple[Step, ...] | None = None  # None: run the applicable steps
     tier: Tier | None = None
@@ -194,7 +194,7 @@ def _config(request: TestRequest) -> AuditConfig:
         **({"guarded_edits": True} if request.guarded_edits else {})})
     subjects = (cfg.subjects.model_copy(update={"references": request.reference.absolute()})
                 if request.reference is not None else cfg.subjects)
-    edits = (tuple(EditsTable(sample=sample.absolute()) for sample in request.edits) if request.edits
+    edits = (tuple(EditsTable(sample=sample.absolute(), selection="hand") for sample in request.edits) if request.edits
              else cfg.edits)
     return cfg.model_copy(update={"audit": audit, "subjects": subjects, "edits": edits})
 

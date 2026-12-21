@@ -25,7 +25,7 @@ from ..kernel.retain import Theory
 from ..release import bindings, edits
 from ..release.published import Declaration, Inventory
 from . import subject
-from .config import AuditConfig, ConfigError, load, with_theory
+from .config import AuditConfig, ConfigError, EditsTable, load, with_theory
 
 REFERENCES_FILE: str = "references.json"
 SHAPES_FILE: str = "shapes.json"
@@ -77,10 +77,11 @@ def _missing_input(project: Project, error: OSError) -> bool:
     return any(missing.is_relative_to(path) for path in inputs)
 
 
-def _recipes(cfg: AuditConfig, lean: Lean, work: Path) -> tuple[dict[Path, bytes], list[str]]:
+def _recipes(cfg: AuditConfig, lean: Lean, work: Path) -> tuple[AuditConfig, dict[Path, bytes], list[str]]:
     """Resolve recipes and their selected evidence against a private copy before creating OUT."""
     files: dict[Path, bytes] = {}
     modules: list[str] = []
+    resolved: list[EditsTable] = []
     for n, entry in enumerate(cfg.edits, 1):
         root = Path("recipes") / f"{n:04d}"
         name = entry.sample.name
@@ -94,16 +95,23 @@ def _recipes(cfg: AuditConfig, lean: Lean, work: Path) -> tuple[dict[Path, bytes
 
         try:
             copy(entry.sample, root / name)
+            recipe = edits.recipe(work / root / name)
+            generated = Path("generated") / f"{entry.sample.stem}.toml"
+            guarded = Path("generated/guarded") / generated.name
+            if entry.selection in ("all", "generated", "folded"):
+                try:
+                    copy(entry.sample.parent / generated, root / generated)
+                except FileNotFoundError:
+                    # Standalone hand recipes need no generated catalog. An explicit selection is strict.
+                    if "selection" in entry.model_fields_set or not recipe.hand:
+                        raise
+                    entry = entry.model_copy(update={"selection": "hand"})
+            resolved.append(entry)
             selections = {entry.selection}
             if cfg.audit.guarded_edits:
                 selections.add("guarded")
-            generated = Path("generated") / f"{entry.sample.stem}.toml"
-            guarded = Path("generated/guarded") / generated.name
-            if selections & {"all", "generated", "folded"}:
-                copy(entry.sample.parent / generated, root / generated)
             if selections & {"guarded", "folded"} and (entry.sample.parent / guarded).is_file():
                 copy(entry.sample.parent / guarded, root / guarded)
-            recipe = edits.recipe(work / root / name)
             for selection in sorted(selections):
                 edits.validate_edit_ids(edits.edits_of(recipe, selection))
             for source in recipe.chain:
@@ -113,7 +121,7 @@ def _recipes(cfg: AuditConfig, lean: Lean, work: Path) -> tuple[dict[Path, bytes
             modules.extend(path.removesuffix(".lean").replace("/", ".") for path in chain)
         except (FileNotFoundError, NotADirectoryError, manifest.Bad, ValueError) as exc:
             raise ConfigError(f"{entry.sample}: {exc}") from exc
-    return files, modules
+    return cfg.model_copy(update={"edits": tuple(resolved)}), files, modules
 
 
 def plan(directory: Path, config: Path, *, source: bytes | None = None, theory: Theory | None = None,
@@ -281,7 +289,7 @@ def prepare(directory: Path, cfg: AuditConfig, *, config_bytes: bytes | None,
                    and subject.open_uses_mathlib(project, lean))
         oracle_imports = [m for path, data in sources.items()
                           for m in targets.oracle(path, text=data.decode(), upstream=project.label).imports]
-        recipe_files, recipe_imports = _recipes(cfg, lean, work)
+        cfg, recipe_files, recipe_imports = _recipes(cfg, lean, work)
         imports = [m for m in dict.fromkeys([*oracle_imports, *recipe_imports, *(["Mathlib"] if mathlib else [])])
                    if m not in modules]
         if imports:
@@ -294,8 +302,9 @@ def prepare(directory: Path, cfg: AuditConfig, *, config_bytes: bytes | None,
         dispatch_files = dispatch_references(work, project, [row.declaration for row in subjects], saved_refs)
         if saved_refs and "statement" in cfg.audit.steps:
             inventory = Inventory(release_commits={project.label: ""}, declarations=all_declarations)
+            tactic_imports = tuple(m for m in statement_prove.TACTIC_IMPORTS if subject.compiled_import(project, lean, m))
             jobs = statement_prove.jobs_of(work / REFERENCES_FILE, work / SHAPES_FILE, inventory,
-                                           subset=True, label=project.label)
+                                           subset=True, label=project.label, tactic_imports=tactic_imports)
             extra = list(dict.fromkeys(m for job in jobs for m in statement_prove.file_imports(job, label=project.label)
                                        if m not in provenance.closures))
             if extra:

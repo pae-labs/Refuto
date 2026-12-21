@@ -64,7 +64,12 @@ def audit(
         help="With --compile-stale, the time one module may take to compile (default: 3h).")] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print the resolved plan without creating OUT.")] = False,
 ) -> int:
-    """Audit one prebuilt Lake project using a TOML config."""
+    """Audit a prebuilt Lake project. Print the report path and return the verdict of `refuto result`.
+
+    Exit 0 for no blocking findings, 1 for a blocking finding, 2 for an input, build or worker error,
+    and 3 for incomplete work. A successful dry run exits 0.
+    """
+    from ..api import TestInputError, result
     from ..audit import plan as audit_plan, project as project_audit
     from ..audit.config import ConfigError, load, with_theory
     from ..audit.preflight import preflight
@@ -164,8 +169,14 @@ def audit(
         if planted:
             status = run_planted(out, controls, info, config_bytes)
         else:
-            status = project_audit.run(directory, config, out, controls, workers=workers, info=info,
-                                       prepared=project_plan)
+            try:
+                status = project_audit.run(directory, config, out, controls, workers=workers, info=info,
+                                           prepared=project_plan)
+            except KeyboardInterrupt:
+                if not (out / project_audit.PROJECT_FILE).is_file():
+                    raise
+                print(f"{out}: audit interrupted", file=sys.stderr)
+                status = None
     except (ProjectError, ConfigError, SubjectError, PrerequisiteMissing) as err:
         ctx.fail(str(err))
     report_path = out / "report.json"
@@ -186,7 +197,13 @@ def audit(
             print(f"{out}: planted identity check failed", file=sys.stderr)
     if report_path.is_file():
         print(report_path)
-    return status
+    if planted:
+        assert status is not None
+        return status
+    try:
+        return result(out).exit_code
+    except TestInputError as err:
+        ctx.fail(str(err))
 
 
 def audit_subject(

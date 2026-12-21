@@ -125,6 +125,7 @@ class _Fake:
 
     def prove(self, manifest: Path, shapes: Path, out: Path, jobs: int, *, project: Project,
               declarations: tuple[published.Declaration, ...], only: tuple[tuple[str, str, str], ...],
+              tactic_imports: tuple[str, ...],
               agents: GoalAgents | None = None,
               foreign_axioms: dict[tuple[str, str, str], tuple[str, ...]] | None = None) -> None:
         self.prove_agents = agents

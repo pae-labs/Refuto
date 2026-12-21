@@ -76,7 +76,8 @@ def test(
         exists=True, dir_okay=False,
         help="The reference: a .lean file bound to the one selected target, or a JSON binding manifest.")] = None,
     edits: Annotated[list[Path] | None, typer.Option(
-        "--edits", exists=True, dir_okay=False, metavar="SAMPLE.toml", help="An edit recipe; repeatable.")] = None,
+        "--edits", exists=True, dir_okay=False, metavar="SAMPLE.toml",
+        help="Run the hand-written edits in this recipe. Repeat for more recipes. Use --config for generated edits.")] = None,
     guarded_edits: Annotated[bool, typer.Option(
         "--guarded-edits", help="Also search the published guarded edits.")] = False,
     steps: Annotated[str | None, typer.Option(

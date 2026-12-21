@@ -170,6 +170,7 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
                    refs: _References, shapes: _Shapes, cfg: AuditConfig, work: Path,
                    challenges: tuple[str, ...] = (), spelling: str | None = None,
                    declarations: tuple[Declaration, ...] = (),
+                   tactic_imports: tuple[str, ...] = statement_prove.TACTIC_IMPORTS,
                    foreign_axioms: tuple[str, ...] = ()) -> list[ReplayFailure]:
     """Why the proved or referenced foreign-axiom subject recorded in `path`, labelled `run` in failures, does not
     replay.
@@ -277,7 +278,7 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
         steps: tuple[tuple[report.AgentDirection, str], ...] = (("obligations", "hypotheses"), ("prove", "proved"))
         ran = {direction for direction, kind in steps if kind in kinds}
         failures += _replay_goal_arms(out, path, run, audit.agents, cfg, project, lean, work, binding=audit.binding,
-                                      spelling=spelling, declarations=declarations, ran=ran,
+                                      spelling=spelling, declarations=declarations, ran=ran, tactic_imports=tactic_imports,
                                       foreign_axioms=audit.foreign_axioms)
     forbidden = () if audit.binding.solution_module in challenges else (audit.binding.solution_module,)
     for step_dir, step in _AGENT_STEPS.items():
@@ -346,6 +347,7 @@ def _replay_goal_arms(out: Path, run: Path, label: str, arms: Sequence[report.Ag
                       project: Project, lean: Lean, work: Path, *, binding: report.AuditBinding,
                       spelling: str | None, declarations: Sequence[Declaration],
                       ran: Collection[report.AgentDirection],
+                      tactic_imports: tuple[str, ...] = statement_prove.TACTIC_IMPORTS,
                       foreign_axioms: tuple[str, ...] = ()) -> list[ReplayFailure]:
     """Why the prove and step 1 records of an agent-mode subject in `run` and their arms do not replay; failures
     name the subject `label`.
@@ -392,7 +394,7 @@ def _replay_goal_arms(out: Path, run: Path, label: str, arms: Sequence[report.Ag
             else:
                 jobs = statement_prove.project_jobs(
                     out / REFERENCES_FILE, out / SHAPES_FILE, label=project.label,
-                    declarations=declarations, only=(binding.key(),),
+                    declarations=declarations, only=(binding.key(),), tactic_imports=tactic_imports,
                     foreign_axioms={binding.key(): foreign_axioms} if foreign_axioms else None)
                 goals = [statement_prove.goal(job, project.label) for job in jobs]
                 proved = statement_prove.ProvedReport.model_validate_json((base / record).read_bytes()).records
@@ -854,7 +856,7 @@ def _replay_subjects(out: Path, state: ProjectAuditRecord, project: Project, lea
                 failures += _replay_proved(
                     out, path, entry.run, project, lean, jobs, refs, shapes, worker.config, work,
                     challenges=selected.declaration.challenge_modules,
-                    spelling=selected.spelling, declarations=worker.declarations,
+                    spelling=selected.spelling, declarations=worker.declarations, tactic_imports=worker.tactic_imports,
                     foreign_axioms=selected.foreign_axioms)
             continue
         if entry.status != "audited" and not (path / _OPEN_FILE).is_file():
@@ -1307,6 +1309,7 @@ def _fixed_proof(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
     label = build.project.label
     jobs = statement_prove.project_jobs(build.out / REFERENCES_FILE, build.out / SHAPES_FILE, label=label,
                                         declarations=build.worker.declarations, only=(key,),
+                                        tactic_imports=build.worker.tactic_imports,
                                         foreign_axioms={key: audit.foreign_axioms} if audit.foreign_axioms else None)
     job = next((job for job in jobs if f"{Path(job.oracle).stem}/{job.claim}" == claim.goal), None)
     if job is None:

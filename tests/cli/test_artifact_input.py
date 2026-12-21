@@ -62,7 +62,7 @@ def _main(argv: list[str], cwd: Path) -> Invoked:
 def build(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Build]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("ELAN_HOME", str(STAGE0_ELAN))
-        root = built_minimal(tmp_path_factory.mktemp("minimal"))
+        root = built_minimal(tmp_path_factory.mktemp("minimal"), with_tactic_modules=True)
         project_dir = root / "minimal"
         artifacts = tmp_path_factory.mktemp("artifacts")
         lib, deps = artifacts / "lib", artifacts / "deps"

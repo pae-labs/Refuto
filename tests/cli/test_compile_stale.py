@@ -88,7 +88,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def stale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Path) -> Iterator[Path]:
     """A built copy of the fixture whose `Minimal.Defs` has no Lake trace."""
     monkeypatch.setenv("ELAN_HOME", str(STAGE0_ELAN))
-    root = built_minimal(tmp_path)
+    root = built_minimal(tmp_path, with_tactic_modules=True)
     (root / "minimal" / ".lake" / "build" / "lib" / "lean" / "Minimal" / "Defs.trace").unlink()
     yield root
 

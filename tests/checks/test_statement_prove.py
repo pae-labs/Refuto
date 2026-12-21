@@ -33,6 +33,23 @@ def test_imports_replace_the_challenge_by_the_solution() -> None:
         statement_prove.imports_with_solution(["Mathlib"], ("Challenge.A",), "Solution.A")
 
 
+@pytest.mark.parametrize("imports", [(), ("Aesop",), ("Mathlib.Tactic.Tauto",), statement_prove.TACTIC_IMPORTS])
+@pytest.mark.parametrize("foreign", [(), ("Extra.ax",)])
+def test_statement_jobs_use_only_available_tactics(imports: tuple[str, ...], foreign: tuple[str, ...]) -> None:
+    claim = job().model_copy(update={"tactic_imports": imports, "foreign_axioms": foreign})
+    ts = targets.oracle(claim.path)
+    text = statement_prove.render(ts, claim)
+    proof = statement_prove.proof_job(ts, claim)
+    assert proof.imports == ("Lean", *imports, "Solution.Main")
+    assert statement_prove.file_imports(claim) == [*imports, "Solution.Main"]
+    chain = "\n".join(proof.fixed_chain(100))
+    for module, tactic in (("Mathlib.Tactic.Tauto", "tauto"), ("Aesop", "aesop")):
+        assert (f"import {module}\n" in text) == (module in imports)
+        assert (f"; {tactic})" in text) == (module in imports)
+        assert (f"; {tactic})" in chain) == (module in imports)
+    assert "simp_all" in text and "simp_all" in chain
+
+
 def test_render_states_the_reading_and_reports_axioms_and_use() -> None:
     ts = targets.oracle(FIXTURES / "WholeStatement.lean")
     text = statement_prove.render(ts, job())

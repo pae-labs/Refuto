@@ -1,5 +1,0 @@
-# The generated edits of the minimal fixture: none. The `all` selection, the default of `--edits`, reads this file.
-sample = "minimal"
-file = "Minimal/Defs.lean"
-definitions_sha256 = "none"
-declarations = []

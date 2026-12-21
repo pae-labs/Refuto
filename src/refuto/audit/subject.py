@@ -63,6 +63,7 @@ class ProofInputs:
     references: Path
     shapes: Path
     declarations: tuple[Declaration, ...]
+    tactic_imports: tuple[str, ...] = statement_prove.TACTIC_IMPORTS
 
 
 @dataclass(frozen=True)
@@ -482,6 +483,7 @@ def _run_proved(project: Project, subject: Subject, reference: bindings.Referenc
             statement_prove.run_project(
                 proof_inputs.references, proof_inputs.shapes, out / "statement" / "prove",
                 controls.jobs, project=project, declarations=proof_inputs.declarations,
+                tactic_imports=proof_inputs.tactic_imports,
                 only=(binding.key(),),
                 agents=goal_agents(project, cfg, controls, out, "statement", "prove",
                                    state.arm) if agent_mode else None,
@@ -509,14 +511,18 @@ def _open_variant(subject: Subject, lean: Lean, out: Path) -> tuple[str, str, st
 
 def open_uses_mathlib(project: Project, lean: Lean) -> bool:
     """Use the umbrella only if the package and its compiled import are available."""
-    if not has_package(project, "mathlib"):
-        return False
+    return has_package(project, "mathlib") and compiled_import(project, lean, "Mathlib")
+
+
+def compiled_import(project: Project, lean: Lean, module: str) -> bool:
+    """Check the project's Lean search path without probing unrelated host installations."""
+    relative = Path(*module.split(".")).with_suffix(".olean")
     inside = Path(project.inside)
     mounts = [(Path(mount), host) for mount, host in project.roots().items()]
     for entry in lean.base.split(":"):
         if not entry:
             continue
-        artifact = Path(normpath(inside / entry / "Mathlib.olean"))
+        artifact = Path(normpath(inside / entry / relative))
         for mount, host in mounts:
             if artifact.is_relative_to(mount):
                 try:

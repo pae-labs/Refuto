@@ -7,11 +7,12 @@ from typing import Any, TextIO
 
 import pytest
 
-from conftest import STAGE0_ELAN, built_fixture, built_minimal
+from conftest import MINIMAL, STAGE0_ELAN, built_fixture, built_minimal
+from refuto import api, cli
 from refuto.audit import campaign, project, report, subject
 from refuto.audit import plan as audit_plan
 from refuto.audit import replay as audit_replay
-from refuto.audit.config import AuditConfig
+from refuto.audit.config import AuditConfig, ConfigError, EditsTable
 from refuto.checks import dispatch
 from refuto.checks.reference import Release
 from refuto.checks.subjects import Subject, SubjectError
@@ -61,6 +62,54 @@ def _planned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pat
     monkeypatch.setattr(project, "record", record)
     monkeypatch.setattr(audit_plan, "record", record)
     return directory, cfg, closures
+
+
+@pytest.mark.parametrize("selection", ["all", "generated", "folded"])
+def test_explicit_generated_edits_require_the_catalog(tmp_path: Path, selection: str) -> None:
+    from refuto.audit.config import load
+
+    recipe = MINIMAL / "edits/minimal.toml"
+    cfg = load(tmp_path / "audit.toml", source=f'[[edits]]\nsample="{recipe}"\nselection="{selection}"'.encode())
+    with pytest.raises(ConfigError) as failure:
+        audit_plan._recipes(cfg, Lean.__new__(Lean), tmp_path)
+    assert "generated/minimal.toml" in str(failure.value)
+
+
+@pytest.mark.parametrize("catalog", [False, True])
+def test_implicit_recipe_selection_is_resolved_before_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog: bool,
+) -> None:
+    recipe = tmp_path / "minimal.toml"
+    recipe.write_bytes((MINIMAL / "edits/minimal.toml").read_bytes())
+    if catalog:
+        (tmp_path / "generated").mkdir()
+        (tmp_path / "generated/minimal.toml").write_text(
+            'sample="minimal"\nfile="Minimal/Defs.lean"\ndefinitions_sha256="none"\ndeclarations=[]\n')
+    cfg = AuditConfig(edits=(EditsTable(sample=recipe),))
+    lean = Lean.__new__(Lean)
+    lean.up = Project(MINIMAL / "minimal", "minimal", "test", tmp_path / "toolchain")
+    monkeypatch.setattr(lean, "source_roots", lambda _: [lean.up.host_dir])
+    resolved, files, _ = audit_plan._recipes(cfg, lean, tmp_path / "snapshot")
+    assert resolved.edits[0].selection == ("all" if catalog else "hand")
+    assert (Path("recipes/0001/generated/minimal.toml") in files) == catalog
+
+
+@pytest.mark.parametrize(("failure", "expected"), [(None, 3), (RuntimeError, 2), (KeyboardInterrupt, 3)])
+def test_audit_command_returns_the_saved_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException] | None, expected: int,
+) -> None:
+    from refuto.audit import preflight
+
+    directory, cfg, _ = _planned(tmp_path, monkeypatch)
+    monkeypatch.setattr(preflight, "preflight", lambda *args, **kwargs: None)
+    if failure:
+        def fail(*args: object) -> None:
+            raise failure()
+
+        monkeypatch.setattr(project, "_execute", fail)
+    out = tmp_path / "out"
+    code = cli.main(["audit", str(directory), "--config", str(cfg), "--run-dir", str(out)])
+    assert code == api.result(out).exit_code == expected
 
 
 def test_symlinked_out_inside_the_project_is_refused_before_writing(
@@ -248,7 +297,7 @@ def test_a_copied_minimal_build_is_unchanged_and_a_lost_module_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("ELAN_HOME", str(STAGE0_ELAN))
-    root = built_minimal(tmp_path) / "minimal"
+    root = built_minimal(tmp_path, with_tactic_modules=True) / "minimal"
     modules = ["Aesop", "Mathlib.Tactic.Tauto", "Minimal.Challenge", "Minimal.Solution"]
     before = kernel_project.record(kernel_project.open_project(root, "minimal"), modules, tmp_path / "views")
     checked = project.build_changes(before, "minimal", tmp_path / "check")
@@ -549,20 +598,8 @@ def test_replay_checks_a_proved_reading_keeps_the_run_incomplete_and_fails_witho
 ) -> None:
     """A run whose one claim is a fixed-chain proof of a reading, with the refute search cut
     off by its budget."""
-    from conftest import FIXTURES, lake_build
-    import shutil
-
     monkeypatch.setenv("ELAN_HOME", str(STAGE0_ELAN))
-    directory = tmp_path / "project"
-    shutil.copytree(FIXTURES / "project", directory)
-    # The prove jobs import these; core-only stubs stand in for them.
-    (directory / "lakefile.toml").write_text(
-        'name = "fixture"\n\n[[lean_lib]]\nname = "Fixture"\n\n[[lean_lib]]\nname = "Mathlib"\n\n'
-        '[[lean_lib]]\nname = "Aesop"\n')
-    (directory / "Mathlib" / "Tactic").mkdir(parents=True)
-    (directory / "Mathlib" / "Tactic" / "Tauto.lean").write_text("-- stub for core-only test\n")
-    (directory / "Aesop.lean").write_text("-- stub for core-only test\n")
-    lake_build(directory, "Mathlib.Tactic.Tauto", "Aesop")
+    directory = built_fixture(tmp_path)
     oracle = tmp_path / "AddRef.lean"
     oracle.write_text("import Fixture.Solution\nnamespace Refuto.Fuzz.Oracle.AddRef\n"
                       "theorem add_zero_contract : (type_of% @Fixture.add_zero') ↔ (∀ n : Nat, n + 0 = n) := sorry\n"
@@ -844,12 +881,6 @@ def test_referenced_foreign_axioms_single_module_subject_runs_steps_and_replays(
     monkeypatch.setenv("ELAN_HOME", str(STAGE0_ELAN))
     directory = tmp_path / "project"
     shutil.copytree(FIXTURES / "project", directory)
-    (directory / "lakefile.toml").write_text(
-        'name = "fixture"\n\n[[lean_lib]]\nname = "Fixture"\n\n[[lean_lib]]\nname = "Mathlib"\n\n'
-        '[[lean_lib]]\nname = "Aesop"\n')
-    (directory / "Mathlib" / "Tactic").mkdir(parents=True)
-    (directory / "Mathlib" / "Tactic" / "Tauto.lean").write_text("-- stub for core-only test\n")
-    (directory / "Aesop.lean").write_text("-- stub for core-only test\n")
     (directory / "Fixture" / "Foreign.lean").write_text(
         "namespace Fixture.Foreign\n"
         "universe u\n"
@@ -862,7 +893,7 @@ def test_referenced_foreign_axioms_single_module_subject_runs_steps_and_replays(
         "theorem conditional_thm : Hyp_Unproved → GoalProp := external_cond\n"
         "theorem unreferenced_ax : 1 = 1 := (external_tower.{0}).1 Nat 1\n"
         "end Fixture.Foreign\n")
-    lake_build(directory, "Fixture.Foreign", "Mathlib.Tactic.Tauto", "Aesop")
+    lake_build(directory, "Fixture.Foreign")
 
     oracle = tmp_path / "ForeignRef.lean"
     oracle.write_text(

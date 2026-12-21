@@ -65,12 +65,22 @@ def built_fixture(tmp_path: Path) -> Path:
 MINIMAL: Path = FIXTURES / "lake" / "minimal"
 
 
-def built_minimal(tmp_path: Path) -> Path:
+def built_minimal(tmp_path: Path, *, with_tactic_modules: bool = False) -> Path:
     """A copy of `fixtures/lake/minimal` with its Lake project `minimal/` built: the project, its reference
     (`Reference.lean`, `references.json`) and its edit recipe (`edits/minimal.toml`), outside the checkout."""
     root = tmp_path / "minimal-fixture"
     shutil.copytree(MINIMAL, root)
-    lake_build(root / "minimal", base=())
+    project = root / "minimal"
+    if with_tactic_modules:
+        # Tests of additional compiled dependencies need two libraries outside Minimal.
+        with (project / "lakefile.toml").open("a") as lakefile:
+            lakefile.write('\n[[lean_lib]]\nname = "Mathlib"\n\n[[lean_lib]]\nname = "Aesop"\n')
+        (project / "Mathlib/Tactic").mkdir(parents=True, exist_ok=True)
+        (project / "Mathlib/Tactic/Tauto.lean").touch()
+        (project / "Aesop.lean").touch()
+        lake_build(project, "Mathlib.Tactic.Tauto", "Aesop", base=("Minimal",))
+    else:
+        lake_build(project, base=())
     return root
 
 

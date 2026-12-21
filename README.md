@@ -63,7 +63,7 @@ refuto result ../run --json
 refuto replay ../run
 ```
 
-`result` returns the same exit code as the test. Replay has its own status. Check the counts for failed and unsupported certificates separately.
+`test`, `audit` and `result` share the same [project exit codes](docs/pipeline.md#what-does-a-test-result-mean). A completed audit with a blocking finding exits 1. Replay has its own status. Check the counts for failed and unsupported certificates separately.
 
 Look for `Reference/main_contract` in the JSON summary. It has both a proof and a separation. The original definition admits index 1, but the theorem only requires index 0. An edit that rejects 1 keeps the theorem and breaks the reference. [Walk through the two results](docs/theory.md#why-a-proved-reading-can-also-have-a-separation).
 

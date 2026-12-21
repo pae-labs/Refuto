@@ -14,7 +14,7 @@ from typing import Literal, TextIO
 
 from pydantic import Field
 
-from ..checks import dispatch, reference, statement_refute  # noqa: F401 (tests patch reference and statement_refute here)
+from ..checks import dispatch, reference, statement_prove, statement_refute  # noqa: F401 (tests patch imports here)
 from ..checks.subjects import Subject, SubjectError, SubjectKind
 from ..kernel import runinfo
 from ..kernel.project import (MANIFEST, ArtifactBuild, Project, ProjectError, ProjectRecord, changed, open_artifacts,
@@ -72,6 +72,8 @@ class _WorkerPlan(_Model):
     controls: Controls
     info: runinfo.RunInfo
     mathlib: bool
+    # Older plans always imported both modules. Replay must rebuild the same proof text.
+    tactic_imports: tuple[str, ...] = statement_prove.TACTIC_IMPORTS
 
 
 def validate_out(directory: Path, out: Path) -> Path:
@@ -234,7 +236,7 @@ def _execute(project: Project, out: Path, entry: SubjectEntry, worker: _WorkerPl
         subject.write_checkpoint(destination / _OPEN_FILE, result)
     else:
         ref = refs.get(_key(selected.declaration))
-        proof_inputs = ProofInputs(out / REFERENCES_FILE, out / SHAPES_FILE, worker.declarations)
+        proof_inputs = ProofInputs(out / REFERENCES_FILE, out / SHAPES_FILE, worker.declarations, worker.tactic_imports)
         subject.run_proved(project, selected, ref, shapes[ref.oracle] if ref is not None else None,
                            cfg, destination, controls, worker.info, proof_inputs=proof_inputs,
                            progress=progress)
@@ -336,7 +338,9 @@ def run(directory: Path, config: Path | None, out: Path, controls: Controls, *, 
         EditsTable(sample=Path("recipes") / f"{n:04d}" / edit.sample.name, selection=edit.selection,
                    lean_options=edit.lean_options) for n, edit in enumerate(planned.config.edits, 1))})
     worker = _WorkerPlan(config=cfg, subjects=planned.subjects, declarations=tuple(planned.declarations),
-                         mathlib=planned.mathlib, controls=controls, info=info)
+                         mathlib=planned.mathlib, controls=controls, info=info,
+                         tactic_imports=tuple(m for m in statement_prove.TACTIC_IMPORTS
+                                              if m in planned.provenance.closures))
     out.mkdir(parents=True, exist_ok=False)
     if planned.project.supplement is not None:
         # The run keeps its own copy of the modules Refuto compiled, so its replay does not depend on the store.

@@ -1,6 +1,5 @@
 """`refuto test` and `refuto.api.plan`/`run`: one planner with `audit`, explicit target selection, exit codes."""
 import json
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from conftest import FIXTURES, STAGE0_ELAN, lake_build
+from conftest import FIXTURES, STAGE0_ELAN, built_fixture
 from refuto import api, cli
 from refuto.audit import project
 from refuto.audit import plan as audit_plan
@@ -369,6 +368,12 @@ def test_a_lake_record_keeps_its_format_and_an_artifact_record_has_no_manifest()
 # --- the retained theory (#235): one setting for test, audit, TOML and Python ---
 
 
+def test_explicit_recipe_paths_select_hand_edits(tmp_path: Path) -> None:
+    request = api.TestRequest(path=tmp_path, edits=(tmp_path / "recipe.toml",))
+    [entry] = api._config(request).edits
+    assert entry.selection == "hand"
+
+
 def test_a_request_sets_the_theory_and_the_config_default_is_module(tmp_path: Path) -> None:
     assert api._config(api.TestRequest(path=tmp_path)).audit.theory == "module"
     assert api._config(api.TestRequest(path=tmp_path, theory="main")).audit.theory == "main"
@@ -558,16 +563,8 @@ def test_the_default_run_directory_is_under_the_work_path(tmp_path: Path) -> Non
 
 
 def _reference_project(tmp_path: Path) -> tuple[Path, Path]:
-    """The fixture with the core-only stubs its prove jobs import, built, and a `.lean` reference of add_zero'."""
-    directory = tmp_path / "project"
-    shutil.copytree(FIXTURE, directory)
-    (directory / "lakefile.toml").write_text(
-        'name = "fixture"\n\n[[lean_lib]]\nname = "Fixture"\n\n[[lean_lib]]\nname = "Mathlib"\n\n'
-        '[[lean_lib]]\nname = "Aesop"\n')
-    (directory / "Mathlib" / "Tactic").mkdir(parents=True)
-    (directory / "Mathlib" / "Tactic" / "Tauto.lean").write_text("-- stub for core-only test\n")
-    (directory / "Aesop.lean").write_text("-- stub for core-only test\n")
-    lake_build(directory, "Mathlib.Tactic.Tauto", "Aesop")
+    """The Lean core fixture and a `.lean` reference of add_zero'."""
+    directory = built_fixture(tmp_path)
     oracle = tmp_path / "AddRef.lean"
     oracle.write_text("import Fixture.Challenge\nnamespace Refuto.Fuzz.Oracle.AddRef\n"
                       "theorem add_zero_contract : (type_of% @Fixture.add_zero') ↔ (∀ n : Nat, n + 0 = n) := sorry\n"

@@ -125,8 +125,9 @@ refuto test minimal --target Minimal.main --reference references.json --steps st
   binding has a reading of the whole statement (`(type_of% @Target) ↔ …`) or one of its conjuncts.
   Otherwise that step comes out `not-applicable`.
 - **Edits.** Separation, the third direction of step 3, needs `--edits RECIPE.toml` or `--guarded-edits`.
-  Without either, `statement/separate` is excluded with `no-edits`. A recipe names its edits (`id`); guarded
-  edits are named `qNNN-guard-lLINE-accept|reject-VALUE`.
+  `--edits` runs the hand-written edits in the file. Use `[[edits]]` in a config with `selection = "all"`
+  to include a generated catalog. Without edits, `statement/separate` is excluded with `no-edits`.
+  A recipe names its edits (`id`). Guarded edits are named `qNNN-guard-lLINE-accept|reject-VALUE`.
 - **Agent provers.** Each configured agent is called an arm. Use `--config AUDIT.toml`, set `search = "agent"`
   in `[audit]`, add `[[agents]]` tables and log in to the agent CLI. Agents spend tokens. Without `--config`,
   every search is mechanical.
@@ -188,7 +189,7 @@ separate the module.
 
 ### Exit codes
 
-`refuto test` and `refuto result` share them. The first that applies wins:
+`refuto test`, `refuto audit` and `refuto result` share these codes for project runs. The first matching row wins.
 
 | Exit | Meaning |
 |---|---|
