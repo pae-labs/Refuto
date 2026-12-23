@@ -36,9 +36,12 @@ without it.
 planted.tsv, one row per edit (planted_runs.py):
   id, source (identity|hand|generated|guarded|control),
   hand judgement (instance_false where the manifest says instance_false = true, else -),
-  status (detected|undetected|broken|support-broken|reference-broken|invalid|duplicate),
+  status (detected|undetected|search-incomplete|broken|support-broken|reference-broken|invalid|duplicate),
   claims refuted (for `duplicate`: =<id of the earlier row>), seconds to the
   first finding, total iterations, proof (yes|no:<file>|n/a|-)
+
+`search-incomplete` is an edit whose search got no verdict: no candidate it
+checked elaborated, or the agent arms did not work its goals.
 
 `reference-broken` is an edit that compiles but changes a type the reference
 file relies on, so that some claim no longer elaborates: its signature is

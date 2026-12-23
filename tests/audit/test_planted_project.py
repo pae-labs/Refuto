@@ -6,8 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from planted_steps import fake_planted_steps, no_references, project_info, project_inputs
+from refuto import cli
 from refuto.audit import plan as audit_plan
-from refuto.audit import planted_project, report
+from refuto.audit import planted_project, preflight, report
 from refuto.audit import project as audit_project
 from refuto.audit.config import AuditConfig, AuditTable, ConfigError, PlantedTable
 from refuto.audit.subject import Controls
@@ -468,6 +469,36 @@ def test_the_run_start_hook_gets_the_new_run_directory_before_the_search(
         started.append(run)
 
     planted_project.run_project(package, cfg, out, Controls(60, 1, 0, 1, None), info=project_info(),
-                                on_run_start=record)
+                                on_planted_run_start=record)
     assert started == [out]
     assert planted_project.replay(out, jobs=1).status == 0
+
+
+def test_a_failing_run_start_hook_aborts_before_the_project_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package, cfg = project_inputs(tmp_path, "checkout")
+    fake_planted_steps(monkeypatch, package)
+    out = tmp_path / "out"
+
+    def refuse(_: Path) -> None:
+        raise RuntimeError("cannot record provenance")
+
+    with pytest.raises(RuntimeError, match="cannot record provenance"):
+        planted_project.run_project(package, cfg, out, Controls(60, 1, 0, 1, None), info=project_info(),
+                                    on_planted_run_start=refuse)
+    assert (out / "run-info.json").is_file()
+    assert not (out / audit_project.PROJECT_FILE).exists() and not (out / "definitions").exists()
+
+
+def test_a_planted_run_is_not_rederived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    package, cfg = project_inputs(tmp_path, "checkout")
+    fake_planted_steps(monkeypatch, package)
+    monkeypatch.setattr(preflight, "preflight", lambda *_, **__: None)
+    out = tmp_path / "out"
+    planted_project.run_project(package, cfg, out, Controls(60, 1, 0, 1, None), info=project_info())
+    assert (out / report.PLANTED_PLAN_FILE).is_file() and not (out / "plan.json").exists()
+    assert cli.main(["rederive", str(out)]) == 1
+    assert "is a planted audit, which has no step 1 to rederive" in capsys.readouterr().err

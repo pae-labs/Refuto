@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .audit import plan as audit_plan, project, summary
-from .audit.config import AuditConfig, ConfigError, EditsTable, Tier
+from .audit.config import AuditConfig, ConfigError, EditsTable, PlantedConfigError, Tier
 from .audit.report import STEPS
 from .audit.summary import Budget, ExitCode, TestPlan, TestSummary
 from .checks.dispatch import Step
@@ -309,6 +309,8 @@ def _resolve(request: TestRequest, *, dry_run: bool) -> _Resolved:
                              f"compile the stale modules once into Refuto's store") from error
     except TargetError as error:
         raise TestInputError("invalid-project", str(error), error.hint) from error
+    except PlantedConfigError as error:
+        raise TestInputError("invalid-request", str(error), error.hint) from error
     except (ProjectError, ConfigError, SubjectError) as error:
         raise TestInputError("invalid-project", str(error),
                              "build the project (`lake build`) and check the targets and inputs" if artifacts is None

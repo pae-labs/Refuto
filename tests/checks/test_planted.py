@@ -7,8 +7,8 @@ from refuto.checks import planted, statement_separate
 from refuto.kernel.lean import Lean, LeanResult
 from refuto.kernel.project import Project
 from refuto.kernel.targets import TargetSet
-from refuto.release.edits import Edit, Recipe
-from refuto.search import loop
+from refuto.release.edits import Edit, Guard, Recipe
+from refuto.search import catalog, loop
 
 
 def test_combined_edit_id_collisions_fail_before_either_run_creates_output(tmp_path: Path) -> None:
@@ -96,3 +96,47 @@ def test_project_planted_proof_check_cannot_change_the_search_overlay(
     identity = out / "edits" / "identity"
     assert (identity / "proof-overlay" / "Solution.olean").is_file()
     assert not (identity / "overlay" / "Solution.olean").exists()
+
+
+@pytest.mark.parametrize("guided", [False, True])
+def test_only_a_guarded_edit_of_a_guided_run_gets_the_guided_strategy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guided: bool,
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "Model.lean").write_text("def model := True\n")
+    oracle = tmp_path / "Reference.lean"
+    oracle.write_text("import Model\nnamespace Ref\ntheorem claim : True := sorry\nend Ref\n")
+    project = Project(root, "proj", "v", tmp_path / "toolchain")
+    spec = Recipe(path=tmp_path / "recipe.toml", name="recipe", upstream="not-registered",
+                  chain=("Model.lean",), solution_module="Solution", solution_declaration="fact")
+    guard = Guard(declaration="model", parameter="n", value=4, replacement="reject")
+    edits = [Edit("identity", "identity", "-", ""), Edit("plain", "hand", "-", "plain"),
+             Edit("guarded", "guarded", "-", "guarded", guard=guard)]
+    monkeypatch.setattr(Lean, "_timed", lambda *a, **kw: LeanResult("/work/project/lib", 0, 0))
+    monkeypatch.setattr(Lean, "source_roots", lambda *a: [root])
+    monkeypatch.setattr(Lean, "compile", lambda *_: True)
+    monkeypatch.setattr(planted, "sed", lambda prog, path: path.write_text(prog))
+    monkeypatch.setattr(planted, "reference_broken", lambda *_: False)
+
+    def signatures(_ts: TargetSet, _lean: Lean, fuzz: Path, _overlay: Path) -> dict[str, object]:
+        log = fuzz / "signature" / "lean.log"
+        log.parent.mkdir(parents=True)
+        log.touch()
+        return {}
+
+    strategies: list[object] = []
+
+    def search(*_: object, strategy: object, **__: object) -> loop.Summary:
+        strategies.append(strategy)
+        return loop.Summary(target_set="Reference", iterations=1, checked=1, rounds=1, errors=0, unfinished=0,
+                            seconds=0, targets=1, with_signature=1, found=0, stalled=0)
+
+    monkeypatch.setattr(planted.guided_search, "guided", lambda guard, seed: (guard, seed))
+    monkeypatch.setattr(loop, "signatures", signatures)
+    monkeypatch.setattr(loop, "run", search)
+    monkeypatch.setattr(loop, "recheck", lambda *_: None)
+    monkeypatch.setattr(loop, "confirmed_findings", lambda *_: [])
+    assert planted.run(spec, project, oracle, tmp_path / "out", loop.Budget(iterations=1), selected=edits,
+                       guided=guided, seed=7) == 0
+    assert strategies == [catalog.assignments, catalog.assignments, (guard, 7) if guided else catalog.assignments]

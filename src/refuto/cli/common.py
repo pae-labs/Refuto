@@ -18,8 +18,8 @@ from ..search import loop
 
 _DURATION_UNITS: dict[str, int] = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 CAMPAIGNS: str = "refuto.campaigns"
-ON_RUN_START: str = "refuto.on_run_start"
-type OnRunStart = Callable[[Path], None]
+ON_PLANTED_RUN_START: str = "refuto.on_planted_run_start"
+type OnPlantedRunStart = Callable[[Path], None]
 
 
 class Campaigns(Protocol):
@@ -34,9 +34,9 @@ def campaigns(ctx: typer.Context) -> Campaigns:
     return ctx.meta[CAMPAIGNS]
 
 
-def on_run_start(ctx: typer.Context) -> OnRunStart | None:
+def on_planted_run_start(ctx: typer.Context) -> OnPlantedRunStart | None:
     """What a downstream application records in a planted audit's new run directory, if anything."""
-    return ctx.meta.get(ON_RUN_START)
+    return ctx.meta.get(ON_PLANTED_RUN_START)
 
 
 def new_run_dir(name: str, label: str | None, seed: int) -> Path:

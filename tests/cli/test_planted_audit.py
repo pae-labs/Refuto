@@ -6,15 +6,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from refuto import cli
 from refuto.audit import planted_project, preflight, project, report
 from refuto.audit import replay as audit_replay
 from refuto.audit.subject import Controls
-from refuto.cli import audit
+from refuto.cli import audit, common
 from refuto.kernel import runinfo
 from refuto.kernel.project import ProjectRecord
+from refuto.kernel.targets import TargetSet
 
 PLANTED: str = "[planted]\nsample='sample'\nreference='ref'\n"
 
@@ -86,7 +88,7 @@ def test_audit_passes_the_prepared_plan_controls_and_hook(
         assert out == tmp_path / "out"
         assert controls == Controls(900, 2, 4, 3, 5, 6)
         assert kwargs == {"prepared": prepared, "config_bytes": PLANTED.encode(),
-                          "on_run_start": hook if hooked else None}
+                          "on_planted_run_start": hook if hooked else None}
         calls.append(info)
         return _report()
 
@@ -94,7 +96,7 @@ def test_audit_passes_the_prepared_plan_controls_and_hook(
     monkeypatch.setattr(planted_project, "plan", lambda *_: prepared)
     monkeypatch.setattr(planted_project, "run_project", run)
     monkeypatch.setattr(planted_project, "exit_status", lambda _: 0)
-    app = cli.create_app(on_run_start=hook) if hooked else cli._app
+    app = cli.create_app(on_planted_run_start=hook) if hooked else cli._app
     assert cli.invoke(app, argv) == 0
     [info] = calls
     assert info.argv == argv and info.parameters["cmd"] == "audit"
@@ -168,3 +170,36 @@ def test_replay_runs_the_planted_replay(
     refused = CliRunner().invoke(cli._app, ["replay", str(tmp_path), "--at", str(tmp_path)])
     assert refused.exit_code == 2
     assert "--at does not apply to it" in " ".join(refused.output.replace("│", " ").split())
+
+
+def test_an_app_takes_campaigns_and_the_planted_hook_together() -> None:
+    class Campaigns:
+        def target_set(self, spec: str) -> TargetSet:
+            raise NotImplementedError
+
+    def hook(out: Path) -> None: ...
+
+    campaigns = Campaigns()
+    app = cli.create_app(campaigns, on_planted_run_start=hook)
+    seen: list[object] = []
+
+    @app.command("probe")
+    def probe(ctx: typer.Context) -> int:
+        seen.extend([common.campaigns(ctx), common.on_planted_run_start(ctx)])
+        return 0
+
+    assert cli.invoke(app, ["probe"]) == 0
+    assert seen == [campaigns, hook]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_the_test_command_sends_a_planted_config_to_audit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool,
+) -> None:
+    _, directory, _, config, _, out = _args(tmp_path)
+    argv = ["test", directory, "--config", config, "--run-dir", out, "--json", *(["--dry-run"] if dry_run else [])]
+    assert cli.main(argv) == 2
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["kind"] == "invalid-request" and "[planted]" in error["message"]
+    assert "refuto audit" in error["hint"] and "lake build" not in error["hint"]
+    assert not (tmp_path / "out").exists()

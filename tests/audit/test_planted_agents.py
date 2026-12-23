@@ -7,10 +7,12 @@ from typing import Literal
 import pytest
 
 from planted_steps import fake_planted_steps, no_references, project_info, project_inputs
-from refuto.audit import planted_project, report
+from refuto import api, cli
+from refuto.audit import planted_project, preflight, report
 from refuto.audit.config import AgentEntry, AuditConfig
 from refuto.audit.subject import Controls
 from refuto.checks import definitions, planted_runs
+from refuto.cli import audit as audit_command
 from refuto.kernel import project as kernel_project
 from refuto.kernel import targets
 from refuto.kernel.lean import Package
@@ -322,3 +324,54 @@ def test_a_changed_planted_agent_arm_fails_the_replay(
     assert failure.subject == "sample"
     assert failure.step == step
     assert reason in failure.reason
+
+
+_BOTH_STEPS: str = '"definitions", "statement"'
+
+
+@pytest.mark.parametrize(("steps", "detected", "sessions_fail", "code"), [
+    pytest.param(_BOTH_STEPS, ("changed",), False, 0, id="edit-detected"),
+    pytest.param(_BOTH_STEPS, ("identity",), False, 2, id="identity-refuted"),
+    pytest.param('"definitions"', ("identity",), False, 2, id="identity-refuted-definitions-only"),
+    pytest.param(_BOTH_STEPS, (), True, 2, id="identity-sessions-failed"),
+])
+def test_audit_and_result_exit_alike_on_a_planted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steps: str, detected: tuple[str, ...], sessions_fail: bool,
+    code: int,
+) -> None:
+    monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))
+    package, _ = project_inputs(tmp_path, "checkout")
+    fake_planted_steps(monkeypatch, package, detected=detected)
+    monkeypatch.setattr(preflight, "preflight", lambda *_, **__: None)
+    monkeypatch.setattr(audit_command, "open_project", lambda *_: package)
+    config = tmp_path / "audit.toml"
+    config.write_text(f"""
+[audit]
+steps = [{steps}]
+search = "{"agent" if sessions_fail else "mechanical"}"
+[planted]
+sample = "sample.toml"
+reference = "Same.lean"
+control = "control.toml"
+selection = "hand"
+guided = true
+lean_options = ["autoImplicit=false"]
+[search]
+heartbeats = 123
+random_arm = false
+strong_steps = true
+batch = 3
+stall_after = 7
+""")
+    if sessions_fail:
+        _Stage(monkeypatch, certify=set(), fail={"identity", "changed"})
+        with config.open("a") as text:
+            text.write('[[agents]]\nname = "codex"\nadapter = "codex"\n')
+    out = tmp_path / "out"
+    assert cli.main(["audit", str(package.root), "--config", str(config), "--run-dir", str(out)]) == code
+    assert cli.main(["result", str(out)]) == code
+    summary = api.result(out).summary
+    # A planted detection measures the search; it is never a blocking finding of the project.
+    assert summary.run_kind == "planted" and not any(row.blocking for row in summary.rows)
+    assert [(reason.exit_code, "identity check is not clean" in reason.message) for reason in summary.reasons] == (
+        [(2, True)] if code == 2 else [])

@@ -29,7 +29,6 @@ from ..release import edits as edit_rows
 from ..release.edits import EditSelection
 from ..release.published import Declaration
 from ..search import loop
-from ..search.agent import stage as agent_stage
 from ..search.seen import candidate_key
 from . import plan as audit_plan, project as audit_project, replay as audit_replay, report
 from .config import AuditConfig, ConfigError, SearchTable
@@ -87,7 +86,6 @@ class _Record:
         self.save()
 
 
-_PROJECT_PLAN: str = "planted-plan.json"
 _ASSIGNMENT = TypeAdapter(list[tuple[str, str]])
 
 
@@ -264,7 +262,8 @@ def _planted_record(out: Path) -> PlantedAuditRecord:
 
 
 def exit_status(out: Path) -> int:
-    """The planted command treats a changed build or a failed identity row as status 2."""
+    """The planted command treats a changed build or a failed identity row as status 2, and a subject whose audit
+    did not complete as 1; `audit.summary.summarize` gives `refuto result` the same codes."""
     out = out.resolve()
     state = _project_record(out)
     if state.changed or not _planted_record(out).identity_clean:
@@ -274,10 +273,11 @@ def exit_status(out: Path) -> int:
 
 def run_project(project: Project, cfg: AuditConfig, out: Path, controls: Controls, *, info: runinfo.RunInfo,
                 prepared: PlantedPlan | None = None, config_bytes: bytes | None = None,
-                on_run_start: Callable[[Path], None] | None = None) -> report.Report:
+                on_planted_run_start: Callable[[Path], None] | None = None) -> report.Report:
     """Run one validated planted recipe on a prebuilt project.
 
-    `on_run_start` is called once with OUT, after its inputs and run-info.json are written and before any search."""
+    `on_planted_run_start` is called once with OUT, after its inputs and run-info.json are written and before any
+    search. An exception it raises propagates and aborts the run before project.json is written."""
     out = audit_project.validate_out(project.root, out)
     planned = plan(project, cfg) if prepared is None else prepared
     if (project, cfg) != (planned.project, planned.config):
@@ -302,15 +302,15 @@ def run_project(project: Project, cfg: AuditConfig, out: Path, controls: Control
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(source)
     state = audit_project.ProjectAuditRecord(
-        config=audit_project.CONFIG_FILE if config_bytes is not None else _PROJECT_PLAN,
+        config=audit_project.CONFIG_FILE if config_bytes is not None else report.PLANTED_PLAN_FILE,
         project=planned.provenance, label=project.label,
         subjects=[audit_project.SubjectEntry(number=1, theorem=ref.theorem, kind="proved", run=".", status="queued")])
     if config_bytes is not None:
         (out / audit_project.CONFIG_FILE).write_bytes(config_bytes)
-    (out / _PROJECT_PLAN).write_text(planned.replay.model_dump_json(indent=2) + "\n")
+    (out / report.PLANTED_PLAN_FILE).write_text(planned.replay.model_dump_json(indent=2) + "\n")
     runinfo.write(out, info)
-    if on_run_start is not None:
-        on_run_start(out)
+    if on_planted_run_start is not None:
+        on_planted_run_start(out)
     audit_project.write_record(out, state)
     audit = _Record(out, recipe.path, steps, table.guided, table.selection)
     audit.record = audit.record.model_copy(update={"bindings": [identity], "search": cfg.audit.search})
@@ -405,11 +405,6 @@ def _edit_agents(project: Project, ts: targets.TargetSet, out: Path, definitions
     return run
 
 
-def _summary(out: Path, arm: report.AgentArm) -> agent_stage.StageSummary:
-    return agent_stage.StageSummary.model_validate_json(
-        audit_project._inside(out, out / arm.path / agent_stage.SUMMARY).read_bytes())
-
-
 def _search_config(ts: targets.TargetSet, settings: SearchTable) -> str:
     return loop.search_config(ts, settings.heartbeats, settings.random_arm, settings.strong_steps)
 
@@ -437,7 +432,7 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
     if (binding.upstream, binding.theorem, "audited") != (project.label, entry.theorem, entry.status):
         return fail(f"the binding {binding.upstream}:{binding.theorem} is not the {entry.status} subject "
                     f"{project.label}:{entry.theorem}")
-    stored = _ProjectPlan.model_validate_json(audit_project._inside(out, _PROJECT_PLAN).read_bytes())
+    stored = _ProjectPlan.model_validate_json(audit_project._inside(out, report.PLANTED_PLAN_FILE).read_bytes())
     cfg = stored.config
     if (cfg.planted is None or (audit.edits, audit.guided) != (cfg.planted.selection, cfg.planted.guided)
             or audit.steps != [step for step in report.STEPS if step in cfg.audit.steps]

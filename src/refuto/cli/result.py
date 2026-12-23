@@ -67,6 +67,9 @@ def result(
     Exit 0: the planned work ran without a blocking result. 1: a blocking result with a certificate. 2: invalid
     input, a changed build or a worker failure. 3: incomplete: nothing could run, planned work got no verdict, or
     the run was interrupted.
+
+    A planted audit exits as `refuto audit` does: 2 for a changed build or an identity check that is not clean, else 0
+    whether or not edits were detected.
     """
     try:
         summarized = summarize_run(out)

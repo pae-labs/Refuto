@@ -688,6 +688,7 @@ class AuditRecord(_Model):
     foreign_axioms: tuple[str, ...] = Field(default=(), exclude_if=lambda axioms: not axioms)
 
 
+PLANTED_PLAN_FILE: str = "planted-plan.json"  # the plan of a planted project audit, which has no plan.json
 PLANTED_AUDIT_FILE: str = "planted.json"  # in the run directory of `refuto audit planted`
 
 

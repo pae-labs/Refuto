@@ -40,7 +40,7 @@ def audit(
     run_dir: Annotated[Path, typer.Option(help="Fresh directory for the run, outside DIR.")],
     max_total_time: Annotated[int | None, typer.Option(
         "--max-total-time", "-t", parser=duration_seconds, metavar="DURATION",
-        help="Time per search (project default: 24h).")] = None,
+        help="Time per search (default: 24h; 15m with \\[planted], where each edit of each step is one search).")] = None,
     jobs: Annotated[int, typer.Option(min=1)] = 1,
     workers: Annotated[int, typer.Option(min=1, help="Subjects at once.")] = 1,
     seed: Annotated[int, typer.Option()] = 0,
@@ -68,6 +68,9 @@ def audit(
 
     Exit 0 for no blocking findings, 1 for a blocking finding, 2 for an input, build or worker error,
     and 3 for incomplete work. A successful dry run exits 0.
+
+    With \\[planted], exit 0 when the audit completes, whether or not edits were detected or their searches got a
+    verdict, and 2 for an input error, a changed build or an identity check that is not clean.
     """
     from ..api import TestInputError, result
     from ..audit import plan as audit_plan, planted_project, project as project_audit
@@ -175,7 +178,7 @@ def audit(
         if planted:
             planted_report = planted_project.run_project(package, cfg, out, controls, info=info, prepared=planted_plan,
                                                          config_bytes=config_bytes,
-                                                         on_run_start=common.on_run_start(ctx))
+                                                         on_planted_run_start=common.on_planted_run_start(ctx))
             print(planted_report.counts.model_dump_json(indent=2))
             status = planted_project.exit_status(out)
         else:

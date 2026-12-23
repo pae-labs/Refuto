@@ -138,12 +138,30 @@ sample = "sample.toml"       # the edit recipe
 reference = "Reference.lean" # the claims to search
 selection = "hand"
 # control = "control.toml"   # extra edits that are not in the recipe
-# guided = true              # steer guarded edits toward the value they change
 ```
 
-Paths are relative to the configuration. The recipe's `[solution]` must name a proved theorem of the built project. The definitions step requires the reference to import a module of `[mutation].chain`. The default `selection = "all"` requires `generated/<recipe-name>.toml` beside the recipe; `"hand"` reads only the recipe.
+Paths are relative to the configuration. The recipe's `[solution]` must name a proved theorem of the built project. The definitions step requires the reference to import a module of `[mutation].chain`. The default `selection = "all"` requires `generated/<recipe-name>.toml` beside the recipe; `"hand"` reads only the recipe. `"guarded"` reads `generated/guarded/<recipe-name>.toml`, and `"folded"` reads both generated files.
 
-The unedited `identity` run must find nothing. If it finds a refutation, or the project build changed, the audit exits 2 and its other rows should not be read. A complete audit exits 0 whether or not edits were detected. An audit that did not complete exits 1. The rows are in `definitions/<recipe-name>/planted.tsv` and `statement/separate/<recipe-name>/separation.json`. `--max-total-time` (default 15m) and `--iterations` bound the search of each edit. `refuto replay` rechecks the recorded refutations.
+To steer the search of a guarded edit toward the value it changes, select guarded edits and set `guided`. It affects only the mechanical definitions search, and has no effect on the edits of `"hand"`, `"generated"` or `"all"`.
+
+```toml
+[planted]
+sample = "sample.toml"
+reference = "Reference.lean"
+selection = "guarded" # or "folded"
+guided = true
+```
+
+The unedited `identity` run must search the reference and find nothing. The audit exits 2, and its other rows should not be read, in any of these cases:
+
+- the identity run refutes a claim
+- the identity run is incomplete or broken, for example because every agent session failed
+- the original proof does not compile in the identity run
+- the project build changed
+
+Otherwise a finished audit exits 0, whether or not edits were detected. This includes edits whose search got no verdict, so look for `search-incomplete` rows before counting an edit as undetected. `refuto result` gives the same exit code for the run. If an error stops the audit before it writes `report.json`, the audit fails with that error and `refuto result` refuses the directory with exit 2.
+
+The rows are in `definitions/<recipe-name>/planted.tsv` and `statement/separate/<recipe-name>/separation.json`. `--max-total-time` (default 15m) and `--iterations` apply to each edit in each step, so an audit of both steps can take about twice as long as one step. `refuto replay` rechecks the recorded refutations.
 
 ### Compiling stale modules
 
@@ -181,7 +199,7 @@ Request validation uses Pydantic. Planning and execution report input errors thr
 
 ## What does a test result mean?
 
-`refuto test`, `refuto audit` and `refuto result` use the same exit codes for project runs. With `test --json` or `result --json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
+`refuto test`, `refuto audit` and `refuto result` use the same exit codes for project runs. [Planted audits](#measure-the-search-on-planted-edits) have their own meaning for these codes, which `audit` and `result` share. With `test --json` or `result --json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
 
 | Exit | Interpretation |
 | --- | --- |

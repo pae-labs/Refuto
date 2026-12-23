@@ -21,11 +21,12 @@ AUDIT_PANEL: str = "Audit with a config"
 
 
 def create_app(campaigns: common.Campaigns | None = None, *,
-               on_run_start: common.OnRunStart | None = None) -> typer.Typer:
+               on_planted_run_start: common.OnPlantedRunStart | None = None) -> typer.Typer:
     """Build an independent command tree. Workers always need audit-subject.
 
-    A downstream application passes `campaigns` to add its target sets, and `on_run_start` to add its own record to
-    each planted audit's run directory before the search starts."""
+    A downstream application passes `campaigns` to add its target sets, and `on_planted_run_start` to add its own
+    record to each planted audit's run directory before the search starts. An exception from that hook aborts the audit
+    before project.json is written."""
     app = typer.Typer(
         help=__doc__,
         add_completion=False,
@@ -33,13 +34,13 @@ def create_app(campaigns: common.Campaigns | None = None, *,
         context_settings={"help_option_names": ["-h", "--help"]},
         pretty_exceptions_enable=False,
     )
-    if campaigns is not None or on_run_start is not None:
+    if campaigns is not None or on_planted_run_start is not None:
         @app.callback()
         def configure(ctx: typer.Context) -> None:
             if campaigns is not None:
                 ctx.meta[common.CAMPAIGNS] = campaigns
-            if on_run_start is not None:
-                ctx.meta[common.ON_RUN_START] = on_run_start
+            if on_planted_run_start is not None:
+                ctx.meta[common.ON_PLANTED_RUN_START] = on_planted_run_start
 
     app.command("example", rich_help_panel=TEST_PANEL)(toolchain.example)
     app.command("check-toolchain", rich_help_panel=TEST_PANEL)(toolchain.check)

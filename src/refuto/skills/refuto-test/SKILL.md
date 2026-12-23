@@ -193,6 +193,8 @@ separate the module.
 ### Exit codes
 
 `refuto test`, `refuto audit` and `refuto result` share these codes for project runs. The first matching row wins.
+A planted audit (`[planted]`) exits 2 for a changed build or an identity check that is not clean, else 0: its
+detections and `unchecked` rows do not affect the code.
 
 | Exit | Meaning |
 |---|---|
