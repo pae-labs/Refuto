@@ -205,7 +205,8 @@ class Summary(BaseModel):
     unfinished: int
     findings: dict[Bearing, int]
     unread: list[str] = []
-    unplanned: list[str] = []  # theorems the time budget ended before Lean had read; nothing is known of them
+    # Theorems the time budget ended before Lean had read: nothing is known of them. Absent when there is none.
+    unplanned: list[str] = Field(default=[], exclude_if=lambda value: not value)
 
 
 def _hacking(helpers: HelperText) -> str:

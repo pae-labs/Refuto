@@ -405,8 +405,11 @@ def test_a_plan_cut_off_by_the_budget_is_recorded_not_raised(tmp_path: Path, mon
     assert (summary.unplanned, summary.obligations) == (["X.t"], 0)
     assert hypotheses.unplanned(run) == ["X.t"]
     assert all((run / name).read_text() == "" for name in ("plan.jsonl", "obligations.jsonl", "findings.jsonl"))
-    # A summary written before the field still reads.
-    assert hypotheses.Summary.model_validate(summary.model_dump(exclude={"unplanned"})).unplanned == []
+    # A run that read every statement writes the summary it always wrote.
+    runner = _Clocked(monkeypatch, plan, plan_seconds=1, file_seconds=1)
+    hypotheses.run(runner, tmp_path / "read", ["M"], "", ["X.t"], seconds=45)  # type: ignore[arg-type]
+    assert "unplanned" not in json.loads((tmp_path / "read" / "summary.json").read_text())
+    assert hypotheses.unplanned(tmp_path / "read") == []
     # Without a budget (`refuto hacking`, an agent-mode audit) a plan that hits the file limit is still an error.
     runner = _Clocked(monkeypatch, plan, plan_seconds=1000, file_seconds=1)
     with pytest.raises(TimeoutError, match="the plan did not finish"):
