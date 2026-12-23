@@ -31,7 +31,7 @@ class NoDatasets:
 sys.meta_path.insert(0, NoDatasets())
 
 from refuto import cli
-from refuto.audit import plan as audit_plan, preflight
+from refuto.audit import plan as audit_plan, planted_project, preflight
 from refuto.audit import replay as audit_replay
 from refuto.audit.config import AuditConfig
 from refuto.kernel.project import ProjectRecord
@@ -45,6 +45,7 @@ _PLANNED = SimpleNamespace(subjects=[], references=[], config=AuditConfig(),
 audit_plan.plan = lambda *a, **kw: _PLANNED
 audit_plan.prepare = lambda *a, **kw: _PLANNED
 audit_replay.replay = lambda out, jobs: audit_replay.ReplayOutcome(changed=False)
+planted_project.replay = audit_replay.replay
 try:
     status = cli.main(sys.argv[1:])
 except SystemExit as stop:
@@ -86,6 +87,14 @@ def test_replaying_a_project_audit_loads_no_dataset_driver(tmp_path: Path) -> No
     from refuto.audit import project
 
     (tmp_path / project.PROJECT_FILE).touch()
+    assert _run(["replay", str(tmp_path)]) == {"status": 0, "refused": [], "loaded": []}
+
+
+def test_replaying_a_planted_audit_loads_no_dataset_driver(tmp_path: Path) -> None:
+    from refuto.audit import project, report
+
+    (tmp_path / project.PROJECT_FILE).touch()
+    (tmp_path / report.PLANTED_AUDIT_FILE).touch()
     assert _run(["replay", str(tmp_path)]) == {"status": 0, "refused": [], "loaded": []}
 
 

@@ -400,7 +400,7 @@ def _planted_run(out: Path) -> tuple[TestPlan, report.Report, RunnerState]:
             target=f"{b.solution_module}:{b.theorem}", upstream=b.upstream, module=b.solution_module,
             theorem=b.theorem, challenge_modules=[], kind="proved", record="binding", number=None,
             reference=b.reference, foreign_axioms=list(b.foreign_axioms),
-            # A planted audit searches edited definitions and has no step 1 (audit/planted_runs.py).
+            # A planted audit searches edited definitions and has no step 1 (checks/planted_runs.py).
             steps=[step for step in audit.steps if step != "hypotheses" and not any(e.step == step for e in excluded)],
             excluded=excluded))
     plan = TestPlan(build=_build_view(state.project, state.label) if state is not None else None, tier=audit.tier,

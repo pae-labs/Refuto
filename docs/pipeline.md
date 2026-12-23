@@ -128,6 +128,23 @@ In a TOML configuration, `selection = "hand"` reads only the recipe. Choose `"ge
 
 The unedited `identity` run checks that the same process reproduces the original theorems. For every separation, inspect the edit, the retained theory and [the control for that particular reading](theory.md#what-an-edit-preserves). A reading can hold under the original definitions and fail under the edit.
 
+### Measure the search on planted edits
+
+A `[planted]` table audits one recipe instead of the project's theorems. Each edit is planted in the definitions, and the audit records whether the search refutes a claim of the reference under it.
+
+```toml
+[planted]
+sample = "sample.toml"       # the edit recipe
+reference = "Reference.lean" # the claims to search
+selection = "hand"
+# control = "control.toml"   # extra edits that are not in the recipe
+# guided = true              # steer guarded edits toward the value they change
+```
+
+Paths are relative to the configuration. The recipe's `[solution]` must name a proved theorem of the built project. The definitions step requires the reference to import a module of `[mutation].chain`. The default `selection = "all"` requires `generated/<recipe-name>.toml` beside the recipe; `"hand"` reads only the recipe.
+
+The unedited `identity` run must find nothing. If it finds a refutation, or the project build changed, the audit exits 2 and its other rows should not be read. A complete audit exits 0 whether or not edits were detected. An audit that did not complete exits 1. The rows are in `definitions/<recipe-name>/planted.tsv` and `statement/separate/<recipe-name>/separation.json`. `--max-total-time` (default 15m) and `--iterations` bound the search of each edit. `refuto replay` rechecks the recorded refutations.
+
 ### Compiling stale modules
 
 A stale Lake build normally stops a run. `--compile-stale` builds the necessary modules in Refuto's work directory. `--compile-timeout` sets a time budget per module. A dry run lists pending builds. Inspect unreferenced compiled modules with `refuto cache prune --dry-run`. Run pruning only when no compilation is active.

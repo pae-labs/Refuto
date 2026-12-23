@@ -1,4 +1,4 @@
-"""Records for reading planted.tsv in archived reports.
+"""The rows of planted.tsv, as checks/planted.py writes them and reports and replays read them.
 
 Each row describes an edit. Its search records live under edits/<id>/fuzz/.
 """
@@ -14,6 +14,7 @@ from ..kernel import runinfo
 type PlantedStatus = Literal[
     "detected", "undetected", "search-incomplete", "broken", "support-broken", "reference-broken", "invalid", "duplicate"]
 PLANTED_FILE: str = "planted.tsv"
+PLANTED_BINDING_FILE: str = "planted-binding.json"
 HEADER: str = "id\tsource\tjudged\tstatus\tclaims\tseconds_to_first\titerations\tproof\n"
 
 

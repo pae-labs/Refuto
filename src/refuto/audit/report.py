@@ -59,19 +59,19 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from .. import manifest
-from ..checks import dispatch, gamma as exact_gamma, hypotheses, statement_protect, statement_separate
+from ..checks import dispatch, gamma as exact_gamma, hypotheses, planted_runs, statement_protect, statement_separate
 from ..kernel import targets
 from ..checks.dispatch import ClaimShape, ClaimStep, Step
+from ..checks.planted_runs import PLANTED_BINDING_FILE, PlantedStatus
 from ..checks.published_guards import Skip as GuardSkip
 from ..release import bindings, edits
 from ..release.edits import Guard
 from ..release.published import Declaration
 from ..search import loop, refute
 from ..search.agent import stage as agent_stage
-from . import campaign, coverage, outcomes, planted_runs
+from . import campaign, coverage, outcomes
 from .coverage import BindingCoverage, TargetRecord
 from .outcomes import BindingKey, ClaimKey, Direction, InterfaceMember, InterfaceVerdictKind, Outcome, ProvedHow
-from .planted_runs import PlantedStatus
 
 if TYPE_CHECKING:
     from .project import ProjectAuditRecord
@@ -710,9 +710,6 @@ class PlantedBinding(_Model):
     recipe: str  # absolute path of the manifest originally selected
     binding: AuditBinding
     programs: dict[str, tuple[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
-
-PLANTED_BINDING_FILE: str = "planted-binding.json"
-
 
 
 class PlantedAuditRecord(_Model):

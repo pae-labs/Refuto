@@ -3,7 +3,7 @@
 For each edit of one upstream definition (the edits of release/edits.py, plus any
 control edits from a file), in this order:
 
-  1. compile the edited chain into an overlay, as datasets/planted.py does;
+  1. compile the edited chain into an overlay, as planted.py does;
   2. recompile the upstream proof under the edit (edits.ProofCheck);
   3. list the theorems of the recompiled modules and the axioms they use
      (gamma.py, Gamma.lean). The edit is a *survivor* only if every module

@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Protocol
+from typing import Annotated, Protocol
 
 import typer
 from typer import _click
@@ -16,32 +16,27 @@ from ..kernel.lean import default_work
 from ..release import edits
 from ..search import loop
 
-if TYPE_CHECKING:
-    from ..audit.config import AuditConfig
-    from ..audit.replay import ReplayOutcome
-    from ..audit.subject import Controls
-    from ..kernel.project import Project
-
 _DURATION_UNITS: dict[str, int] = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 CAMPAIGNS: str = "refuto.campaigns"
-type RunPlanted = Callable[[Path, Controls, runinfo.RunInfo, bytes], int]
+ON_RUN_START: str = "refuto.on_run_start"
+type OnRunStart = Callable[[Path], None]
 
 
 class Campaigns(Protocol):
-    """The three operations shared commands delegate to the research CLI."""
+    """The operation shared commands delegate to the research CLI."""
 
     def target_set(self, spec: str) -> targets.TargetSet: ...
-
-    def plan_planted(self, project: Project, cfg: AuditConfig,
-                     preview: dict[str, object] | None) -> RunPlanted: ...
-
-    def replay_planted(self, out: Path, jobs: int) -> ReplayOutcome: ...
 
 
 def campaigns(ctx: typer.Context) -> Campaigns:
     if CAMPAIGNS not in ctx.meta:
         ctx.fail("this input requires a research extension")
     return ctx.meta[CAMPAIGNS]
+
+
+def on_run_start(ctx: typer.Context) -> OnRunStart | None:
+    """What a downstream application records in a planted audit's new run directory, if anything."""
+    return ctx.meta.get(ON_RUN_START)
 
 
 def new_run_dir(name: str, label: str | None, seed: int) -> Path:
