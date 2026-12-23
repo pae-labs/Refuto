@@ -18,6 +18,13 @@ and only here, by these rules in order:
   0  the planned work ran without a blocking result; a bounded search that checked candidates may stop at
      its budget
 
+A planted audit measures the search on edited definitions, so a detection or an edit without a verdict is a result
+of the measurement and never blocks. Its codes are those of `refuto audit` (planted_project.exit_status):
+
+  2  the build changed, or the identity check did not come out clean
+  1  a subject's audit did not complete
+  0  otherwise, whether or not edits were detected
+
 Missing coverage or proof data reads as unknown, never as success. See docs/pipeline.md, "What does a
 test result mean?".
 """
@@ -312,6 +319,7 @@ class RunnerState(_Model):
     subjects: list[SubjectRun]  # empty for an archived binding audit, which records no statuses
     replay: str | None  # the command that replays the run's certificates; None where no command applies
     origin: str | None = None  # where an archived run was written, as its input paths record it
+    identity_clean: bool | None = None  # planted.json's verdict on the identity row; None for any other run
 
 
 class RunRecordError(ValueError):
@@ -400,7 +408,7 @@ def _planted_run(out: Path) -> tuple[TestPlan, report.Report, RunnerState]:
             target=f"{b.solution_module}:{b.theorem}", upstream=b.upstream, module=b.solution_module,
             theorem=b.theorem, challenge_modules=[], kind="proved", record="binding", number=None,
             reference=b.reference, foreign_axioms=list(b.foreign_axioms),
-            # A planted audit searches edited definitions and has no step 1 (audit/planted_runs.py).
+            # A planted audit searches edited definitions and has no step 1 (checks/planted_runs.py).
             steps=[step for step in audit.steps if step != "hypotheses" and not any(e.step == step for e in excluded)],
             excluded=excluded))
     plan = TestPlan(build=_build_view(state.project, state.label) if state is not None else None, tier=audit.tier,
@@ -409,7 +417,8 @@ def _planted_run(out: Path) -> tuple[TestPlan, report.Report, RunnerState]:
                     guarded_edits=audit.edits == "guarded", edits=[], targets=targets, budget=None)
     runner = RunnerState(run_dir=str(out), kind="planted", changed=state.changed if state is not None else [],
                          subjects=_subject_runs(out, state) if state is not None else [],
-                         replay=shlex.join(["refuto", "replay", str(out)]), origin=_origin(out))
+                         replay=shlex.join(["refuto", "replay", str(out)]), origin=_origin(out),
+                         identity_clean=audit.identity_clean)
     return plan, derived, runner
 
 
@@ -690,6 +699,36 @@ def _open_report(derived: report.Report, t: PlannedTarget) -> report.OpenStateme
     return None
 
 
+def _planted_reasons(runner: RunnerState) -> list[ExitReason]:
+    """The conditions beside a changed build that decide a planted audit's exit code."""
+    reasons: list[ExitReason] = []
+    if not runner.identity_clean:
+        reasons.append(ExitReason(exit_code=2, message="the planted identity check is not clean; do not read the "
+                                                       "other edits"))
+    reasons += [ExitReason(exit_code=1, message=f"subject {row.number}: the audit did not complete ({row.status})")
+                for row in runner.subjects if row.status != "audited"]
+    return reasons
+
+
+def _target_reasons(plan: TestPlan, derived: report.Report, rows: Sequence[SummaryRow]) -> list[ExitReason]:
+    """The conditions that the rows of a project or binding audit give."""
+    reasons: list[ExitReason] = []
+    blocking = [row for row in rows if row.blocking]
+    if blocking:
+        reasons.append(ExitReason(exit_code=1, message=f"{len(blocking)} blocking finding(s) with a certificate"))
+    unchecked = [row for row in rows if row.kind == "unchecked"]
+    if unchecked:
+        reasons.append(ExitReason(exit_code=3, message=f"{len(unchecked)} planned check(s) got no verdict"))
+    if derived.unreadable or derived.unmatched:
+        reasons.append(ExitReason(exit_code=3, message=f"{len(derived.unreadable)} unreadable run(s) and "
+                                                       f"{len(derived.unmatched)} theorem(s) no binding takes"))
+    if not plan.targets:
+        reasons.append(ExitReason(exit_code=3, message="no target was selected"))
+    elif not _ran(derived, rows):
+        reasons.append(ExitReason(exit_code=3, message="no planned work could run"))
+    return reasons
+
+
 def summarize(plan: TestPlan, derived: report.Report, runner: RunnerState) -> TestSummary:
     """The public summary of a run and its exit code (the module docstring gives the rules)."""
     status_of = {row.number: row for row in runner.subjects}
@@ -744,19 +783,12 @@ def summarize(plan: TestPlan, derived: report.Report, runner: RunnerState) -> Te
     invalid = [item.path for item in derived.header.inputs if item.invalid_reason is not None]
     if invalid:
         reasons.append(ExitReason(exit_code=2, message=f"inputs written on a build that changed: {', '.join(invalid)}"))
-    blocking = [row for row in rows.rows if row.blocking]
-    if blocking:
-        reasons.append(ExitReason(exit_code=1, message=f"{len(blocking)} blocking finding(s) with a certificate"))
-    unchecked = [row for row in rows.rows if row.kind == "unchecked"]
-    if unchecked:
-        reasons.append(ExitReason(exit_code=3, message=f"{len(unchecked)} planned check(s) got no verdict"))
-    if derived.unreadable or derived.unmatched:
-        reasons.append(ExitReason(exit_code=3, message=f"{len(derived.unreadable)} unreadable run(s) and "
-                                                       f"{len(derived.unmatched)} theorem(s) no binding takes"))
-    if not plan.targets:
-        reasons.append(ExitReason(exit_code=3, message="no target was selected"))
-    elif not _ran(derived, rows.rows):
-        reasons.append(ExitReason(exit_code=3, message="no planned work could run"))
+    summary_rows = rows.rows
+    if runner.kind == "planted":
+        summary_rows = [row.model_copy(update={"blocking": False}) for row in summary_rows]
+        reasons += _planted_reasons(runner)
+    else:
+        reasons += _target_reasons(plan, derived, summary_rows)
     order: dict[ExitCode, int] = {2: 0, 1: 1, 3: 2, 0: 3}
     reasons.sort(key=lambda r: order[r.exit_code])
     code: ExitCode = reasons[0].exit_code if reasons else 0
@@ -767,4 +799,4 @@ def summarize(plan: TestPlan, derived: report.Report, runner: RunnerState) -> Te
                          or any(s.invalid_reason is not None for s in e.searches))
                  for e in derived.edits]
     return TestSummary(exit_code=code, run_dir=runner.run_dir, run_kind=runner.kind, reasons=reasons,
-                       build_changed=runner.changed, targets=targets, rows=rows.rows, edits=edit_rows)
+                       build_changed=runner.changed, targets=targets, rows=summary_rows, edits=edit_rows)

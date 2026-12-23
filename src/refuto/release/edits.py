@@ -2,8 +2,8 @@
 
 An edit is a `sed --sandbox` program from a sample's manifest: the hand-picked
 `[[mutation.edit]]` entries and the generated ones of samples/generated/,
-after an `identity` row without any edit. The planted dataset
-(datasets/planted.py) and the separation direction of the statement step
+after an `identity` row without any edit. The planted audit
+(checks/planted.py) and the separation direction of the statement step
 (checks/statement_separate.py) apply them to the first file of
 `[mutation].chain`.
 

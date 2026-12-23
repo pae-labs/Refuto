@@ -1064,6 +1064,8 @@ def rederive(out: Path, jobs: int) -> list[RederivedSubject]:
     again. The report the audit wrote is kept as report.before-rederive.json; an audit that stopped before writing one
     gets none."""
     out = out.resolve()
+    if any((out / name).is_file() for name in (report.PLANTED_PLAN_FILE, report.PLANTED_AUDIT_FILE)):
+        raise ProjectError(f"{out} is a planted audit, which has no step 1 to rederive")
     state = ProjectAuditRecord.model_validate_json(_inside(out, PROJECT_FILE).read_bytes())
     worker = _WorkerPlan.model_validate_json(_inside(out, _PLAN_FILE).read_bytes())
     if "hypotheses" not in worker.config.audit.steps:

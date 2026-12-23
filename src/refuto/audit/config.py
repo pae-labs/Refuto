@@ -155,6 +155,15 @@ class ConfigError(ValueError):
     """The audit config could not be read or is invalid."""
 
 
+class PlantedConfigError(ConfigError):
+    """A `[planted]` config given to a runner of ordinary project audits; `hint` names the command that takes it."""
+
+    hint: str = "run `refuto audit DIR --config AUDIT.toml --run-dir OUT`, which takes a [planted] config"
+
+    def __init__(self) -> None:
+        super().__init__("[planted] is audited by `refuto audit`, not as an ordinary project test")
+
+
 def load(path: Path, *, source: bytes | None = None) -> AuditConfig:
     """Read and validate `path`, resolving its file paths relative to its directory."""
     try:

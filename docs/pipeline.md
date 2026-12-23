@@ -128,6 +128,41 @@ In a TOML configuration, `selection = "hand"` reads only the recipe. Choose `"ge
 
 The unedited `identity` run checks that the same process reproduces the original theorems. For every separation, inspect the edit, the retained theory and [the control for that particular reading](theory.md#what-an-edit-preserves). A reading can hold under the original definitions and fail under the edit.
 
+### Measure the search on planted edits
+
+A `[planted]` table audits one recipe instead of the project's theorems. Each edit is planted in the definitions, and the audit records whether the search refutes a claim of the reference under it.
+
+```toml
+[planted]
+sample = "sample.toml"       # the edit recipe
+reference = "Reference.lean" # the claims to search
+selection = "hand"
+# control = "control.toml"   # extra edits that are not in the recipe
+```
+
+Paths are relative to the configuration. The recipe's `[solution]` must name a proved theorem of the built project. The definitions step requires the reference to import a module of `[mutation].chain`. The default `selection = "all"` requires `generated/<recipe-name>.toml` beside the recipe; `"hand"` reads only the recipe. `"guarded"` reads `generated/guarded/<recipe-name>.toml`, and `"folded"` reads both generated files.
+
+To steer the search of a guarded edit toward the value it changes, select guarded edits and set `guided`. It affects only the mechanical definitions search, and has no effect on the edits of `"hand"`, `"generated"` or `"all"`.
+
+```toml
+[planted]
+sample = "sample.toml"
+reference = "Reference.lean"
+selection = "guarded" # or "folded"
+guided = true
+```
+
+The unedited `identity` run must search the reference and find nothing. The audit exits 2, and its other rows should not be read, in any of these cases:
+
+- the identity run refutes a claim
+- the identity run is incomplete or broken, for example because every agent session failed
+- the original proof does not compile in the identity run
+- the project build changed
+
+Otherwise a finished audit exits 0, whether or not edits were detected. This includes edits whose search got no verdict, so look for `search-incomplete` rows before counting an edit as undetected. `refuto result` gives the same exit code for the run. If an error stops the audit before it writes `report.json`, the audit fails with that error and `refuto result` refuses the directory with exit 2.
+
+The rows are in `definitions/<recipe-name>/planted.tsv` and `statement/separate/<recipe-name>/separation.json`. `--max-total-time` (default 15m) and `--iterations` apply to each edit in each step, so an audit of both steps can take about twice as long as one step. `refuto replay` rechecks the recorded refutations.
+
 ### Compiling stale modules
 
 A stale Lake build normally stops a run. `--compile-stale` builds the necessary modules in Refuto's work directory. `--compile-timeout` sets a time budget per module. A dry run lists pending builds. Inspect unreferenced compiled modules with `refuto cache prune --dry-run`. Run pruning only when no compilation is active.
@@ -164,7 +199,7 @@ Request validation uses Pydantic. Planning and execution report input errors thr
 
 ## What does a test result mean?
 
-`refuto test`, `refuto audit` and `refuto result` use the same exit codes for project runs. With `test --json` or `result --json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
+`refuto test`, `refuto audit` and `refuto result` use the same exit codes for project runs. [Planted audits](#measure-the-search-on-planted-edits) have their own meaning for these codes, which `audit` and `result` share. With `test --json` or `result --json`, stdout contains the result or input error. Progress goes to stderr. When several conditions apply, the first matching row wins. The summary lists all applicable conditions in `reasons`.
 
 | Exit | Interpretation |
 | --- | --- |

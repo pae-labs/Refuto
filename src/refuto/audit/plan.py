@@ -25,7 +25,7 @@ from ..kernel.retain import Theory
 from ..release import bindings, edits
 from ..release.published import Declaration, Inventory
 from . import subject
-from .config import AuditConfig, ConfigError, EditsTable, load, with_theory
+from .config import AuditConfig, ConfigError, EditsTable, PlantedConfigError, load, with_theory
 
 REFERENCES_FILE: str = "references.json"
 SHAPES_FILE: str = "shapes.json"
@@ -211,7 +211,7 @@ def prepare(directory: Path, cfg: AuditConfig, *, config_bytes: bytes | None,
     and the plan's project searches them first; without it a stale build is refused (`StaleBuild`). Nothing is
     written to the project or the destination."""
     if cfg.planted is not None:
-        raise ConfigError("[planted] requires the planted audit runner")
+        raise PlantedConfigError()
     if compile_stale is not None:
         if artifacts is not None:
             raise ConfigError("--compile-stale is for a Lake project: an artifact build is tested as supplied")

@@ -40,13 +40,14 @@ def audit(
     run_dir: Annotated[Path, typer.Option(help="Fresh directory for the run, outside DIR.")],
     max_total_time: Annotated[int | None, typer.Option(
         "--max-total-time", "-t", parser=duration_seconds, metavar="DURATION",
-        help="Time per search (project default: 24h). The mechanical hypotheses check of a target is one search.")] = None,
+        help="Time per search (default: 24h; 15m with \\[planted], where each edit of each step is one search). "
+             "The mechanical hypotheses check of a target is one search.")] = None,
     jobs: Annotated[int, typer.Option(min=1)] = 1,
     workers: Annotated[int, typer.Option(min=1, help="Subjects at once.")] = 1,
     seed: Annotated[int, typer.Option()] = 0,
     proof_jobs: Annotated[int, typer.Option(min=1)] = 1,
     iterations: Annotated[int | None, typer.Option(
-        "--iterations", "-i", min=1, help="Research extension only: draws per planted edit.")] = None,
+        "--iterations", "-i", min=1, help="Draws per planted edit (requires \\[planted]).")] = None,
     agent_jobs: Annotated[int, typer.Option(min=1, help="Agent sessions at once ([\\[agents]]).")] = 1,
     reuse_sessions: Annotated[Path | None, typer.Option(
         exists=True, file_okay=False, resolve_path=True, metavar="RUN",
@@ -68,9 +69,12 @@ def audit(
 
     Exit 0 for no blocking findings, 1 for a blocking finding, 2 for an input, build or worker error,
     and 3 for incomplete work. A successful dry run exits 0.
+
+    With \\[planted], exit 0 when the audit completes, whether or not edits were detected or their searches got a
+    verdict, and 2 for an input error, a changed build or an identity check that is not clean.
     """
     from ..api import TestInputError, result
-    from ..audit import plan as audit_plan, project as project_audit
+    from ..audit import plan as audit_plan, planted_project, project as project_audit
     from ..audit.config import ConfigError, load, with_theory
     from ..audit.preflight import preflight
     from ..audit.report import STEPS
@@ -90,8 +94,6 @@ def audit(
         cfg = load(config, source=config_bytes)
         cfg = with_theory(cfg, theory)
         planted = cfg.planted is not None
-        if planted:
-            campaigns = common.campaigns(ctx)
         if not planted and iterations is not None:
             ctx.fail("--iterations requires [planted]")
         if planted and workers != 1:
@@ -117,8 +119,16 @@ def audit(
         steps = [step for step in STEPS if step in cfg.audit.steps]
         if planted:
             package = open_project(directory, cfg.project.name)
-            run_planted = campaigns.plan_planted(package, cfg, selected if dry_run else None)
+            planted_plan = planted_project.plan(package, cfg)
             if dry_run:
+                listing = planted_plan.listing()
+                listed: dict[str, object] = {
+                    "subjects": [{"theorem": listing.binding[2], "kind": "proved",
+                                  "steps": [step for step in steps if step != "hypotheses"]}],
+                    **listing.model_dump(mode="json"), **selected}
+                if cfg.agents:
+                    listed["agents"] = [agent.model_dump(mode="json") for agent in cfg.agents]
+                print(json.dumps(listed, indent=2))
                 return 0
         else:
             if dry_run:
@@ -167,7 +177,11 @@ def audit(
             **({"compile_stale": True, "compile_timeout": compile_timeout} if compile_stale else {}),
         }, "per step: see each search's run-info.json")
         if planted:
-            status = run_planted(out, controls, info, config_bytes)
+            planted_report = planted_project.run_project(package, cfg, out, controls, info=info, prepared=planted_plan,
+                                                         config_bytes=config_bytes,
+                                                         on_planted_run_start=common.on_planted_run_start(ctx))
+            print(planted_report.counts.model_dump_json(indent=2))
+            status = planted_project.exit_status(out)
         else:
             try:
                 status = project_audit.run(directory, config, out, controls, workers=workers, info=info,
@@ -457,7 +471,7 @@ def replay(
     toolchain, the sandbox) are printed first. `refuto replay DIR` then replays it as RUN_DIR replays.
     """
     from ..audit import export as audit_export
-    from ..audit import project
+    from ..audit import planted_project, project
     from ..audit import replay as audit_replay
     from ..audit.report import PLANTED_AUDIT_FILE, run_kind
     from ..checks import statement_protect
@@ -513,7 +527,7 @@ def replay(
         from ..kernel.runtime import PrerequisiteMissing
 
         planted = (run_dir / PLANTED_AUDIT_FILE).is_file()
-        replay_project = common.campaigns(ctx).replay_planted if planted else audit_replay.replay
+        replay_project = planted_project.replay if planted else audit_replay.replay
         try:
             _preflight_replay(run_dir)
         except PrerequisiteMissing as err:
