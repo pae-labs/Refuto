@@ -119,25 +119,25 @@ def write_checkpoint(path: Path, result: report.AuditRecord | report.OpenStateme
     staging.replace(path)
 
 
-def _run_hypotheses(lean: Lean, out: Path, binding: AuditBinding, spelling: str | None,
+def _run_hypotheses(lean: Lean, out: Path, binding: AuditBinding, spelling: str | None, controls: Controls,
                     agents: GoalAgents | None = None) -> None:
+    """Run step 1 on the binding's theorem: a mechanical run within the time and jobs of `controls`, or `agents`, whose
+    arms have their own limits."""
     constant = binding.constant or binding.theorem
     spellings = {} if spelling is None else {constant: spelling}
     if agents is None:
-        if spelling is None:
-            hypotheses.run(lean, out, [binding.solution_module], "\n", [constant])
-        else:
-            hypotheses.run(lean, out, [binding.solution_module], "\n", [constant], spellings=spellings)
+        hypotheses.run(lean, out, [binding.solution_module], "\n", [constant], spellings=spellings,
+                       seconds=controls.seconds, jobs=controls.jobs)
     else:
         hypotheses.run(lean, out, [binding.solution_module], "\n", [constant], spellings=spellings, agents=agents,
                        upstream=lean.up.name)
 
 
-def _hypotheses(project: Project, binding: AuditBinding, out: Path, spelling: str | None,
+def _hypotheses(project: Project, binding: AuditBinding, out: Path, spelling: str | None, controls: Controls,
                 agents: GoalAgents | None = None) -> bool:
     out.mkdir()
     (out / report.BINDING_FILE).write_text(binding.model_dump_json(indent=2) + "\n")
-    _run_hypotheses(Lean(project, out / "cache"), out, binding, spelling, agents)
+    _run_hypotheses(Lean(project, out / "cache"), out, binding, spelling, controls, agents)
     findings = [hypotheses.Finding.model_validate_json(line)
                 for line in (out / "findings.jsonl").read_text().splitlines() if line]
     return any(report.hypotheses_form(f) == "contradiction" for f in findings)
@@ -407,7 +407,8 @@ def _run_proved(project: Project, subject: Subject, reference: bindings.Referenc
         progress("hypotheses")
         obligations = (goal_agents(project, cfg, controls, out, "hypotheses", "obligations", state.arm)
                        if agent_mode else None)
-        gated = _hypotheses(project, binding, out / "hypotheses", subject.spelling, obligations) and tier == "fast"
+        gated = _hypotheses(project, binding, out / "hypotheses", subject.spelling, controls,
+                            obligations) and tier == "fast"
         state.add(AuditInput(kind="hypotheses", path="hypotheses"))
     if ref is None or the_plan is None:
         state.skip("definitions", "no-reference" if project.has_sources else "no-source")
@@ -607,7 +608,7 @@ def run_open(project: Project, subject: Subject, cfg: AuditConfig, out: Path, co
             binding = AuditBinding(upstream=project.label, solution_module=module, theorem=theorem,
                                    constant=constant if constant != theorem else None)
             (run_dir / report.BINDING_FILE).write_text(binding.model_dump_json(indent=2) + "\n")
-            _run_hypotheses(lean, run_dir, binding, spelling,
+            _run_hypotheses(lean, run_dir, binding, spelling, controls,
                             goal_agents(project, cfg, controls, out, "hypotheses", "obligations", agents.append)
                             if cfg.audit.search == "agent" else None)
             step1 = report.open_hypotheses(out, item.id, module, theorem, label=project.label)

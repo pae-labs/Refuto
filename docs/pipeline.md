@@ -59,7 +59,7 @@ Inspect each target's `steps` and `excluded`. Under the standard policy, a proof
 | Open conjecture with a complete statement | Hypotheses and a search for a refutation of the conjecture itself. Agent mode can also seek a proof. |
 | Target whose proof relies on a custom axiom, with a reference | Refuto records the extra assumptions. The statement proof goal is conditional, as explained [below](#read-the-evidence-for-one-claim). |
 
-To run the plan, remove `--dry-run` and give a fresh `--run-dir` outside the project. The time limit `-t` applies to each search. For claims with parameters, mechanical search generates inputs from their Lean types where possible. A closed claim such as `three_not_even` needs just one comparison. `--jobs` controls parallel Lean processes and `--workers` controls concurrent targets.
+To run the plan, remove `--dry-run` and give a fresh `--run-dir` outside the project. The time limit `-t` applies to each search. The mechanical hypotheses check of a target counts as one search: reading the statement and trying every obligation share the limit, and each Lean file in it is also stopped after 15 minutes. Obligations without a verdict when the time runs out leave the check incomplete. In agent mode, `[[agents]]` limits the sessions, and only the 15-minute file limit applies to the rest of this check. For claims with parameters, mechanical search generates inputs from their Lean types where possible. A closed claim such as `three_not_even` needs just one comparison. `--jobs` controls parallel Lean processes and `--workers` controls concurrent targets.
 
 ### The reference oracle format
 

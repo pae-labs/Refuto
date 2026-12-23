@@ -9,7 +9,7 @@ import pytest
 
 from conftest import STAGE0_ELAN, built_fixture
 from refuto.audit import replay as audit_replay
-from refuto.audit import report, subject
+from refuto.audit import claims as audit_claims, report, subject
 from refuto.audit.config import AgentEntry, AuditConfig, AuditTable, EditsTable, SearchTable, Tier
 from refuto.audit.subject import OPEN_SEARCH
 from refuto.checks import definitions, dispatch, guard_plan, hypotheses, published_guards, reference, statement_prove, statement_refute, statement_separate
@@ -92,8 +92,9 @@ class _Fake:
 
     def hypotheses(self, lean: Lean, run_dir: Path, imports: list[str], body: str, theorems: list[str], *,
                    spellings: dict[str, str] | None = None, agents: GoalAgents | None = None,
-                   upstream: str | None = None) -> None:
+                   upstream: str | None = None, seconds: float | None = None, jobs: int = 1) -> None:
         assert (lean.up.name, imports, body, theorems) == ("local", ["S"], "\n", ["T"])
+        self.hypotheses_limits = (seconds, jobs)
         self.hypotheses_agents = agents
         self.calls.append(("hypotheses", theorems[0]))
         finding = hypotheses.Finding(
@@ -507,7 +508,7 @@ def test_proved_hypotheses_use_canonical_name_without_changing_binding_key(
     declaration = proved.declaration.model_copy(update={"theorem": requested})
     proved = Subject(declaration=declaration, kind="proved", axioms=(), constant=constant)
 
-    def run(lean: Lean, out: Path, imports: list[str], body: str, theorems: list[str]) -> None:
+    def run(lean: Lean, out: Path, imports: list[str], body: str, theorems: list[str], **_: object) -> None:
         assert theorems == [constant]
         (out / "plan").mkdir()
         (out / "plan/Batch.lean").write_text("import S\n")
@@ -527,6 +528,49 @@ def test_proved_hypotheses_use_canonical_name_without_changing_binding_key(
     [binding] = result.bindings
     assert binding.theorem == requested
     assert binding.hypotheses_runs[0].complete
+
+
+def test_the_time_limit_and_jobs_of_a_test_reach_step_1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ELAN_HOME", str(tmp_path / "elan"))
+    project, proved, _, _ = _binding(tmp_path)
+    fake = _Fake(monkeypatch)
+    controls = subject.Controls(45, 3, 5, 2, 17)
+    subject.run_proved(project, proved, None, None, AuditConfig(audit=AuditTable(steps=("hypotheses",))),
+                       tmp_path / "mechanical", controls, _info())
+    assert fake.hypotheses_limits == (45, 3)
+    # Agent arms have limits of their own ([[agents]]), and a replay repeats their fixed-chain checks exactly.
+    subject.run_proved(project, proved, None, None, _agent_cfg(steps=("hypotheses",)), tmp_path / "agent", controls,
+                       _info())
+    assert fake.hypotheses_agents is not None and fake.hypotheses_limits == (None, 1)
+
+
+@pytest.mark.parametrize("kind", ["proved", "open"])
+def test_a_step_1_plan_cut_off_by_the_budget_reads_as_incomplete(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    project, proved, _, snapshot = _binding(tmp_path)
+    monkeypatch.setattr(Lean, "_timed", lambda *a, **kw: LeanResult("/work/project/lib", 0, 0))
+    monkeypatch.setattr(Lean, "run", lambda self, job, text, overlay=None, timeout=900: (
+        job.mkdir(parents=True), (job / "Batch.lean").write_text(text), LeanResult("", 124, timeout))[-1])
+    cfg = AuditConfig(audit=AuditTable(steps=("hypotheses",)))
+    controls = subject.Controls(1, 1, 0, 1, None)
+    out = tmp_path / "0001"
+    if kind == "proved":
+        audit = subject.run_proved(project, proved, None, None, cfg, out, controls, _info())
+        snapshot.references.write_text('{"references": []}')
+        result = report.build(snapshot.references, snapshot.shapes, audits=[out])
+        assert result.unreadable == [] and result.unmatched == []
+        [binding] = result.bindings
+        step = next(s for s in binding.steps if s.step == "hypotheses")
+        claims, unread = audit_claims.subject_claims(out, "0001", audit)
+        assert (claims, unread) == ([], [])
+    else:
+        opened = Subject(declaration=proved.declaration, kind="open", axioms=("sorryAx",), challenge_module="C",
+                         constant="T")
+        result_open = subject.run_open(project, opened, cfg, out, controls, _info())
+        assert result_open.hypotheses is not None
+        step = result_open.hypotheses
+    assert (step.state, step.ran, step.findings) == ("incomplete", [], [])
+    assert [(u.subject, u.direction, u.reason) for u in step.undetermined] == [("T", "obligations", "incomplete-run")]
 
 
 # --- agent mode -------------------------------------------------------------------------------

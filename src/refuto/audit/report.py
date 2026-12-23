@@ -895,6 +895,7 @@ _PLAN_LINE: TypeAdapter[hypotheses.PlanTheorem | hypotheses.PlanPredicate] = Typ
 @dataclass(frozen=True)
 class _TheoremResult:
     run: HypothesesRun
+    planned: bool  # Lean read the statement: False if the run's time budget cut the plan off
     finished: bool  # the run finished and every planned obligation got a verdict
     library_head: str | None  # from PlanTheorem.library_head
     findings: list[Finding]
@@ -958,8 +959,14 @@ def _hypotheses_result(input_id: str, prefix: str, thm: hypotheses.PlanTheorem,
         observations.append(Observation(
             step="hypotheses", direction="obligations", verdict="library-head", bearing="review", theorem=theorem,
             subject=thm.library_head, certificate=None, axioms=[], occurrences=[]))
-    return _TheoremResult(run=run, finished=finished, library_head=thm.library_head,
+    return _TheoremResult(run=run, planned=True, finished=finished, library_head=thm.library_head,
                           findings=findings, observations=observations)
+
+
+def _unplanned_result(input_id: str, prefix: str) -> _TheoremResult:
+    """A theorem whose plan the run's time budget cut off: covered by the run, with nothing known of it."""
+    return _TheoremResult(run=HypothesesRun(input=input_id, run=prefix, obligations=0, undetermined=0, complete=False),
+                          planned=False, finished=False, library_head=None, findings=[], observations=[])
 
 
 def _read_jsonl[M: BaseModel](path: Path, model: type[M]) -> list[M] | None:
@@ -999,8 +1006,9 @@ def _hypotheses(inputs: Sequence[tuple[str, Path]], keys: Sequence[BindingKey]
                 found = _read_jsonl(run / "findings.jsonl", hypotheses.Finding)
                 recorded = (AuditBinding.model_validate_json((run / BINDING_FILE).read_text())
                             if (run / BINDING_FILE).is_file() else None)
-                for thm in theorems:
-                    theorem = thm.const
+                planned = {thm.const: _hypotheses_result(input_id, prefix, thm, checked, found) for thm in theorems}
+                cut_off = {theorem: _unplanned_result(input_id, prefix) for theorem in hypotheses.unplanned(run)}
+                for theorem, result in (planned | cut_off).items():
                     candidates = ([recorded.key()] if recorded is not None and
                                   (recorded.constant or recorded.theorem) == theorem
                                   else [k for k in by_theorem.get(theorem, []) if k[1] in imports])
@@ -1008,8 +1016,7 @@ def _hypotheses(inputs: Sequence[tuple[str, Path]], keys: Sequence[BindingKey]
                         unmatched.append(Unmatched(input=input_id, run=prefix, theorem=theorem,
                                                    candidates=[":".join(k) for k in candidates]))
                         continue
-                    results.setdefault(candidates[0], []).append(
-                        _hypotheses_result(input_id, prefix, thm, checked, found))
+                    results.setdefault(candidates[0], []).append(result)
     return results, unmatched, unreadable
 
 
@@ -1018,7 +1025,7 @@ def _hypotheses_step(theorem: str, results: list[_TheoremResult]) -> StepReport:
     observations = [o for r in results for o in r.observations]
     undetermined: list[Undetermined] = []
     # A run whose plan finished has read the axioms off the kernel: that direction has its verdict.
-    ran: list[ReportDirection] = ["axioms"] if results else []
+    ran: list[ReportDirection] = ["axioms"] if any(r.planned for r in results) else []
     if any(r.run.obligations > r.run.undetermined for r in results):
         ran.append("obligations")
     complete = any(r.run.complete for r in results)
