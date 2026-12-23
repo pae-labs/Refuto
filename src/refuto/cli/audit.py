@@ -40,7 +40,7 @@ def audit(
     run_dir: Annotated[Path, typer.Option(help="Fresh directory for the run, outside DIR.")],
     max_total_time: Annotated[int | None, typer.Option(
         "--max-total-time", "-t", parser=duration_seconds, metavar="DURATION",
-        help="Time per search (project default: 24h).")] = None,
+        help="Time per search (project default: 24h). The mechanical hypotheses check of a target is one search.")] = None,
     jobs: Annotated[int, typer.Option(min=1)] = 1,
     workers: Annotated[int, typer.Option(min=1, help="Subjects at once.")] = 1,
     seed: Annotated[int, typer.Option()] = 0,
