@@ -46,7 +46,7 @@ Outputs in the run directory:
   obligations.jsonl   every obligation, its Lean statement and its status
   findings.jsonl      the findings, most severe first
   certificates/<key>.lean  a standalone file per proved obligation
-  summary.json        counts
+  summary.json        counts, and the theorems whose plan the time budget cut off
   plan/, theorems/    the Lean file and log of every invocation
 
 Each obligation is a goal, a `Prover` attempts it (the fixed chain, `FixedChain`, or the agent arms, `Arms`), and
@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -67,7 +68,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..kernel.axioms import ALLOWED, KERNEL_REPORT, Status, kernel_query, verdict
-from ..kernel.lean import reached
+from ..kernel.lean import LeanInvocationError, reached
 from ..kernel.proof import GoalAgents, GoalProof, HostGoal, ProofJob
 from ..kernel.render import STEP
 from ..search.loop import Runner
@@ -92,6 +93,7 @@ TRUSTED_ROOTS: tuple[str, ...] = (
 DEFAULT_HEARTBEATS: int = 50000
 PLAN_HEARTBEATS: int = 4000000  # `maxHeartbeats` of each plan command; Lean's default is 200000
 FILE_TIMEOUT: float = 900
+TIMED_OUT: int = 124  # exit status of a Lean run stopped at its timeout
 # `opaque` obligations per Lean file. A statement can reach hundreds of definitions, one obligation each, and each one
 # unfolds the statement and runs the whole chain; in one file they ran out of FILE_TIMEOUT and none got a verdict
 # (#221). On the largest openai/math subjects a file of 8 took 23-112 s, far inside FILE_TIMEOUT.
@@ -203,6 +205,7 @@ class Summary(BaseModel):
     unfinished: int
     findings: dict[Bearing, int]
     unread: list[str] = []
+    unplanned: list[str] = []  # theorems the time budget ended before Lean had read; nothing is known of them
 
 
 def _hacking(helpers: HelperText) -> str:
@@ -491,10 +494,15 @@ def obligation_files(obs: Sequence[Obligation], opaque_per_file: int = OPAQUE_PE
 
 def _check_file(runner: Runner, run_dir: Path, index: int, imports: Sequence[str], body: str,
                 obs: list[Obligation], heartbeats: int, timeout: float,
-                helpers: HelperText = "folded") -> list[Checked]:
-    """Check the obligations of several theorems in one Lean file, which imports the development once."""
+                helpers: HelperText = "folded", deadline: float = float("inf")) -> list[Checked]:
+    """Check the obligations of several theorems in one Lean file, which imports the development once. The file is
+    stopped after `timeout` seconds or at the monotonic time `deadline`, and does not start after it."""
     if not obs:
         return []
+    timeout = min(timeout, deadline - time.monotonic())
+    if timeout <= 0:
+        return [Checked(obligation=ob, status="unfinished", detail="the time budget ended before the file started")
+                for ob in obs]
     job = run_dir / "theorems" / f"{index:03d}"
     res = runner.run(job, render_obligations(imports, body, obs, heartbeats, helpers), timeout=timeout)
     if not reached(res, KERNEL_REPORT, job / "lean.log"):
@@ -604,8 +612,9 @@ def theorem_files(theorems: Sequence[str], per_file: int, opaque_per_file: int =
 
 @dataclass(frozen=True)
 class FixedChain:
-    """The fixed tactic chain: each obligation checked in the Lean files `files` splits them into, `jobs` at once.
-    An obligation Lean proves is `refuted` (as `axioms.verdict` names a proof)."""
+    """The fixed tactic chain: each obligation checked in the Lean files `files` splits them into, `jobs` at once,
+    each within `timeout` seconds and all before the monotonic time `deadline`. An obligation Lean proves is
+    `refuted` (as `axioms.verdict` names a proof)."""
 
     runner: Runner
     imports: Sequence[str]
@@ -615,12 +624,13 @@ class FixedChain:
     files: Files = obligation_files
     jobs: int = 1
     helpers: HelperText = "folded"  # the text the obligations' keys were built with
+    deadline: float = float("inf")
 
     def prove(self, obligations: Sequence[Obligation], out: Path) -> list[ObligationAttempt]:
         def check(item: tuple[int, list[Obligation]]) -> list[Checked]:
             index, obs = item
             return _check_file(self.runner, out, index, self.imports, self.body, obs, self.heartbeats, self.timeout,
-                               self.helpers)
+                               self.helpers, self.deadline)
 
         files = self.files(obligations)
         with ThreadPoolExecutor(max_workers=self.jobs) as pool:
@@ -821,7 +831,8 @@ def write_plan(run_dir: Path, plan: Plan, theorems: Sequence[str]) -> None:
 
 
 def write_results(run_dir: Path, theorems: Sequence[str], checked: Sequence[Checked],
-                  findings: Sequence[Finding], *, unread: Sequence[str] = ()) -> Summary:
+                  findings: Sequence[Finding], *, unread: Sequence[str] = (),
+                  unplanned: Sequence[str] = ()) -> Summary:
     """obligations.jsonl, findings.jsonl and summary.json."""
     with (run_dir / "obligations.jsonl").open("x") as f:
         for row in checked:
@@ -835,19 +846,32 @@ def write_results(run_dir: Path, theorems: Sequence[str], checked: Sequence[Chec
         errors=sum(r.status == "error" for r in checked),
         unfinished=sum(r.status == "unfinished" for r in checked),
         findings={b: sum(f.bearing == b for f in findings) for b in _BEARING_ORDER},
-        unread=list(unread),
+        unread=list(unread), unplanned=list(unplanned),
     )
     (run_dir / "summary.json").write_text(json.dumps(summary.model_dump(), indent=2) + "\n")
     return summary
+
+
+def unplanned(run_dir: Path) -> list[str]:
+    """The theorems of the run whose plan its time budget cut off; none for a run that recorded no summary."""
+    path = run_dir / "summary.json"
+    return Summary.model_validate_json(path.read_bytes()).unplanned if path.is_file() else []
 
 
 def run(runner: Runner, run_dir: Path, imports: Sequence[str], body: str, theorems: Sequence[str], *,
         trusted: Sequence[str] = TRUSTED_ROOTS, heartbeats: int = DEFAULT_HEARTBEATS,
         timeout: float = FILE_TIMEOUT, per_file: int = 8, jobs: int = 1,
         spellings: Mapping[str, str] | None = None, agents: GoalAgents | None = None,
-        upstream: str | None = None, opaque_per_file: int = OPAQUE_PER_FILE) -> Summary:
+        upstream: str | None = None, opaque_per_file: int = OPAQUE_PER_FILE,
+        seconds: float | None = None) -> Summary:
     """`per_file` theorems share one obligation file, with their `opaque` obligations in files of at most
     `opaque_per_file` (`obligation_files`); `jobs` files run at once.
+
+    `timeout` bounds each Lean file and `seconds`, when given, the whole run: the plan, then the obligation files with
+    what it left. Running out of that budget is an outcome. An obligation without a verdict is `unfinished`, and if
+    the plan itself was cut off the records are empty and the summary lists the theorems as `unplanned`. Without
+    `seconds` a plan that reaches `timeout` raises. An agent-mode run takes no `seconds`: its arms have their own
+    limits, and a replay repeats its fixed-chain checks exactly.
 
     With `agents` (an agent-mode audit, whose `upstream` names the package), the arms try `planned_obligations`
     and the fixed chain checks only `FIXED_KINDS`: a proof they replayed is `refuted` (proved, as `axioms.verdict`
@@ -856,12 +880,22 @@ def run(runner: Runner, run_dir: Path, imports: Sequence[str], body: str, theore
     plan_job = run_dir / "plan"
     if plan_job.exists():
         raise FileExistsError(f"{run_dir} already holds a hacking run; use a fresh directory")
+    if agents is not None and seconds is not None:
+        raise ValueError("an agent-mode hypotheses run takes no time budget")
+    deadline = time.monotonic() + seconds if seconds is not None else float("inf")
     run_dir.mkdir(parents=True, exist_ok=True)  # the sandbox runner may have put its cache there
     spellings = spellings or {}
     queries = [spellings.get(t, t) for t in theorems]
-    res = runner.run(plan_job, render_plan(imports, body, queries, trusted), timeout=timeout)
+    plan_timeout = min(timeout, seconds) if seconds is not None else timeout
+    res = runner.run(plan_job, render_plan(imports, body, queries, trusted), timeout=plan_timeout)
     if not reached(res, PLAN_END, plan_job / "lean.log"):
-        raise TimeoutError(f"the plan did not finish in {timeout} s; see {plan_job / 'lean.log'}")
+        if res.returncode != TIMED_OUT:
+            raise LeanInvocationError(f"Lean was killed while it read the statement (exit status {res.returncode}); "
+                                      f"see {plan_job / 'lean.log'}")
+        if seconds is None:
+            raise TimeoutError(f"the plan did not finish in {timeout} s; see {plan_job / 'lean.log'}")
+        write_plan(run_dir, Plan(theorems={}, predicates={}), [])
+        return write_results(run_dir, theorems, [], [], unplanned=theorems)
     plan = parse_plan(res.output)
     missing = [t for t in theorems if t not in plan.theorems]
     if missing:
@@ -879,7 +913,7 @@ def run(runner: Runner, run_dir: Path, imports: Sequence[str], body: str, theore
                                   timeout=timeout, opaque_per_file=opaque_per_file), *tried]
     else:
         chain: Prover = FixedChain(runner, imports, body, heartbeats, timeout,
-                                   theorem_files(theorems, per_file, opaque_per_file), jobs)
+                                   theorem_files(theorems, per_file, opaque_per_file), jobs, deadline=deadline)
         attempts = chain.prove(_obligations_of(plan, theorems, spellings), run_dir)
     result = classify(plan, theorems, spellings, attempts)
     for ob in result.certify:

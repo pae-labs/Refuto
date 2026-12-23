@@ -73,7 +73,8 @@ A line `# expect exit N` says which exit code the next command gives; without it
    refuto test minimal --reference references.json --edits edits/minimal.toml --dry-run --json
    ```
 
-2. **Run.** Give a fresh `--run-dir` outside the project. `-t` is the time per search (default `30m`); `--jobs`
+2. **Run.** Give a fresh `--run-dir` outside the project. `-t` is the time per search (default `30m`), and the
+   mechanical hypotheses check of a target is one search; `--jobs`
    sets parallel Lean processes; `--workers` runs several targets at once. With `--json`, stdout is exactly one
    JSON document, the summary. Progress goes to stderr: the first line names the run directory, then one line as
    each target starts and ends and as each of its steps or directions starts

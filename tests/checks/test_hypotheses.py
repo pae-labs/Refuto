@@ -10,7 +10,7 @@ from refuto.audit import replay as audit_replay
 from refuto.checks import hypotheses
 from refuto.checks.hypotheses import Occurrence, PlanBinder, PlanPredicate, PlanTheorem
 from refuto.kernel.axioms import KERNEL_REPORT, verdict
-from refuto.kernel.lean import Lean, LeanResult, LocalLean
+from refuto.kernel.lean import Lean, LeanInvocationError, LeanResult, LocalLean
 
 
 def _binder(index: int, name: str, hyp: bool, used_later: bool = False, type_: str = "T") -> PlanBinder:
@@ -344,6 +344,83 @@ def test_a_slow_opaque_file_leaves_only_its_own_obligations_unfinished(tmp_path:
     summary = hypotheses.run(runner, tmp_path / "run", ["M"], "", ["X.t"], opaque_per_file=8)  # type: ignore[arg-type]
     assert [len(names) for _, names in sorted(runner.files.items())] == [3, 8, 8, 4]
     assert summary.obligations == 23 and summary.unfinished == 8
+
+
+class _Clocked:
+    """A runner on a clock of its own: the plan takes `plan_seconds`, every obligation file takes `file_seconds` and
+    proves its obligations, and a file that needs more than its timeout is stopped there."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, plan: str, plan_seconds: float, file_seconds: float):
+        self.plan, self.plan_seconds, self.file_seconds = plan, plan_seconds, file_seconds
+        self.now = 1000.0
+        self.timeouts: list[tuple[str, float]] = []
+        monkeypatch.setattr(hypotheses.time, "monotonic", lambda: self.now)
+
+    def run(self, job: Path, text: str, overlay: Path | None = None, timeout: float = 900) -> LeanResult:
+        job.mkdir(parents=True, exist_ok=True)
+        self.timeouts.append((job.name, timeout))
+        planning = text.endswith("#refuto_hacks_end\n")
+        needed = self.plan_seconds if planning else self.file_seconds
+        self.now += min(needed, timeout)
+        if needed > timeout:
+            return LeanResult("", 124, timeout)
+        if planning:
+            return LeanResult(self.plan, 0, needed)
+        names = [line.split()[1] for line in text.splitlines() if line.startswith("theorem Refuto.Hack.Cert.o")]
+        return LeanResult("".join(f"'{n}' does not depend on any axioms\n{KERNEL_REPORT}{n}\ttrue\n" for n in names),
+                          0, needed)
+
+
+def _checked(run: Path) -> list[hypotheses.Checked]:
+    return [hypotheses.Checked.model_validate_json(line)
+            for line in (run / "obligations.jsonl").read_text().splitlines()]
+
+
+def test_the_budget_covers_the_plan_and_every_obligation_file(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`refuto test -t 45s` ran step 1 for 16 minutes: each Lean file had 900 s of its own (Refuto#1)."""
+    plan = _plan(_theorem([_binder(0, "h", True)]).model_copy(update={"opaque": _held(20)}))
+    runner = _Clocked(monkeypatch, plan, plan_seconds=10, file_seconds=20)
+    summary = hypotheses.run(runner, tmp_path / "run", ["M"], "", ["X.t"], seconds=45)  # type: ignore[arg-type]
+    # The second file is stopped at the end of the budget, and the last two never start.
+    assert runner.timeouts == [("plan", 45), ("000", 35), ("001", 15)]
+    assert runner.now == 1045
+    assert (summary.proved, summary.unfinished, summary.obligations) == (3, 20, 23)
+    details = [row.detail for row in _checked(tmp_path / "run") if row.status == "unfinished"]
+    assert details == ["the file was stopped"] * 8 + ["the time budget ended before the file started"] * 12
+
+
+def test_a_budget_does_not_raise_the_limit_of_one_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = _Clocked(monkeypatch, _plan(_theorem([_binder(0, "h", True)])), plan_seconds=10, file_seconds=20)
+    hypotheses.run(runner, tmp_path / "run", ["M"], "", ["X.t"], seconds=86400)  # type: ignore[arg-type]
+    assert runner.timeouts == [("plan", hypotheses.FILE_TIMEOUT), ("000", hypotheses.FILE_TIMEOUT)]
+
+
+def test_a_plan_cut_off_by_the_budget_is_recorded_not_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = _plan(_theorem([_binder(0, "h", True)]))
+    runner = _Clocked(monkeypatch, plan, plan_seconds=60, file_seconds=1)
+    run = tmp_path / "run"
+    summary = hypotheses.run(runner, run, ["M"], "", ["X.t"], seconds=45)  # type: ignore[arg-type]
+    assert runner.timeouts == [("plan", 45)]
+    assert (summary.unplanned, summary.obligations) == (["X.t"], 0)
+    assert hypotheses.unplanned(run) == ["X.t"]
+    assert all((run / name).read_text() == "" for name in ("plan.jsonl", "obligations.jsonl", "findings.jsonl"))
+    # A summary written before the field still reads.
+    assert hypotheses.Summary.model_validate(summary.model_dump(exclude={"unplanned"})).unplanned == []
+    # Without a budget (`refuto hacking`, an agent-mode audit) a plan that hits the file limit is still an error.
+    runner = _Clocked(monkeypatch, plan, plan_seconds=1000, file_seconds=1)
+    with pytest.raises(TimeoutError, match="the plan did not finish"):
+        hypotheses.run(runner, tmp_path / "other", ["M"], "", ["X.t"])  # type: ignore[arg-type]
+
+
+def test_a_killed_plan_is_an_error_not_a_spent_budget(tmp_path: Path) -> None:
+    class Killed(_Stopped):
+        def run(self, job: Path, text: str, overlay: Path | None = None, timeout: float = 900) -> LeanResult:
+            job.mkdir(parents=True, exist_ok=True)
+            return LeanResult("", 137, 1.0)
+
+    with pytest.raises(LeanInvocationError, match="137"):
+        hypotheses.run(Killed(""), tmp_path / "run", ["M"], "", ["X.t"], seconds=45)
 
 
 @pytest.mark.local_lean
