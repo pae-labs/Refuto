@@ -194,7 +194,9 @@ def test_a_missing_docker_image_fails_before_the_run_directory(installed: Path, 
 
 def _git_project(tmp_path: Path) -> Path:
     project = built_fixture(tmp_path)
-    git = ["git", "-C", str(project), "-c", "user.name=refuto", "-c", "user.email=refuto@example.invalid"]
+    # A commit starts background maintenance, whose lock file could vanish while `_tree` reads the project.
+    git = ["git", "-C", str(project), "-c", "user.name=refuto", "-c", "user.email=refuto@example.invalid",
+           "-c", "maintenance.auto=false"]
     (project / ".gitignore").write_text(".lake/\n")
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
         subprocess.run([*git, *args], check=True, capture_output=True)
