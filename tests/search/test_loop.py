@@ -790,3 +790,46 @@ def test_a_certificate_stops_only_its_target_in_stop_after_certificate_mode_alon
     with pytest.raises(ValueError, match="stop-after-certificate"):
         loop.run(ts, tmp_path, loop.Budget(iterations=1), jobs=1, lean=FakeLean(), sigs=sigs,
                  certificate_stops="target")
+
+
+def test_recheck_with_target_set_checks_frame_and_runs_two_stage_verify(tmp_path: Path) -> None:
+    ts, _ = one_numeral_target()
+    [target] = ts.targets
+    key = "ab" * 32
+    name = render.candidate_name(key)
+    body = f"theorem {name} : (type_of% @{target.source}) → False := by decide\n"
+    cert = render.render_batch(ts, [(target, name, body)])
+    (tmp_path / "findings").mkdir()
+    (tmp_path / "findings" / f"{key}.lean").write_text(cert)
+    (tmp_path / "findings.tsv").write_text(f"{target.id}\t{key}\t0.1\t1\tfirst\t[]\n")
+
+    seen: list[tuple[str, str]] = []
+
+    class VerifyingLean:
+        def run(self, job: Path, text: str, overlay: Path | None = None, timeout: float = 900) -> LeanResult:
+            job.mkdir(parents=True, exist_ok=True)
+            seen.append((job.name, text))
+            if job.name == "extract":
+                (job / "proof.json").write_text('{"nodes":[["nat",0]]}')
+                return LeanResult("", 0, 0.0)
+            assert job.name == "verify" and (job / "proof.json").is_file()
+            return LeanResult(reports([name], "propext"), 0, 0.0)
+
+    rows = loop.recheck(tmp_path, VerifyingLean(), jobs=1, target_set=ts)
+    assert rows == [(key, "refuted", "propext")]
+    assert [phase for phase, _ in seen] == ["extract", "verify"]
+    assert f"#refuto_replay_capture {name}" in seen[0][1]
+    assert f"#refuto_replay_verify {name} {target.source}" in seen[1][1] and body not in seen[1][1]
+
+    # A tampered frame fails before Lean is invoked.
+    seen.clear()
+    (tmp_path / "findings" / f"{key}.lean").write_text(f"import Lean\ntheorem {name} : True := trivial\n")
+    bad = loop.recheck(tmp_path, VerifyingLean(), jobs=1, target_set=ts)
+    assert bad[0][0] == key and bad[0][1] == "error" and "not the certificate" in bad[0][2]
+    assert not seen
+
+    # A certificate missing from findings.tsv fails without invoking Lean.
+    (tmp_path / "findings.tsv").write_text("")
+    unlisted = loop.recheck(tmp_path, VerifyingLean(), jobs=1, target_set=ts)
+    assert unlisted[0][1] == "error" and "not recorded in findings.tsv" in unlisted[0][2]
+    assert not seen

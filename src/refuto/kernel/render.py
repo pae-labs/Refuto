@@ -364,12 +364,23 @@ def render_check(ts: TargetSet, items: list[tuple[Target, str, str, str]]) -> st
     return head + body + "\n" + queries + kernel_query(names)
 
 
+PROOF_EXPR = Path(__file__).with_name("ProofExpr.lean")
+CANDIDATE_EXTRACT = Path(__file__).with_name("CandidateExtract.lean")
+CANDIDATE_VERIFY = Path(__file__).with_name("CandidateVerify.lean")
+
+
+def _expr_helper(head: str) -> str:
+    """`ProofExpr.lean` unless `head` already inlines it (as frozen-reading blocks do)."""
+    text = PROOF_EXPR.read_text()
+    return "" if text in head else f"{text}\n"
+
+
 def candidate_text(ts: TargetSet, target: Target, name: str, certificate: str) -> str:
     """The candidate theorem of a standalone certificate, checked by rendering the certificate again.
 
     An archived certificate is compared, and its candidate returned, as `archived.current` reads it."""
     certificate = archived.current(certificate)
-    head =_head(ts, list(target.blocks), STEP.read_text())
+    head = _head(ts, list(target.blocks), STEP.read_text())
     tail = f"\n#print axioms {name}\n" + kernel_query([name])
     if not certificate.startswith(head) or not certificate.endswith(tail):
         raise ValueError(f"{name}: not the certificate of {target.id} in this target set")
@@ -377,6 +388,23 @@ def candidate_text(ts: TargetSet, target: Target, name: str, certificate: str) -
     if render_batch(ts, [(target, name, text)]) != certificate:
         raise ValueError(f"{name}: not the certificate of {target.id} in this target set")
     return text
+
+
+def render_candidate_extract(ts: TargetSet, target: Target, name: str, certificate: str) -> str:
+    """Extract the kernel proof term of `certificate` into `/job/proof.json` after validating its frame."""
+    body = candidate_text(ts, target, name, certificate)
+    if "#refuto_replay_end" in body:
+        raise ValueError(f"{name}: certificate body contains reserved replay delimiter")
+    head = _head(ts, list(target.blocks), STEP.read_text())
+    return (f"{head}\nset_option Elab.async false\n{_expr_helper(head)}{CANDIDATE_EXTRACT.read_text()}\n"
+            f"#refuto_replay_capture {name}\n{body}\n#refuto_replay_end\n")
+
+
+def render_candidate_verify(ts: TargetSet, target: Target, name: str) -> str:
+    """Verify `/job/proof.json` in a clean Lean process against the host-rebuilt negation of `target`."""
+    head = _head(ts, list(target.blocks))
+    return (f"{head}\nset_option Elab.async false\n{_expr_helper(head)}{CANDIDATE_VERIFY.read_text()}\n"
+            f"#refuto_replay_verify {name} {target.source}\n#print axioms {name}\n" + kernel_query([name]))
 
 
 _PROOF = ("set_option maxHeartbeats {total} in\n{opens}"

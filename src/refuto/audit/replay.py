@@ -18,7 +18,7 @@ from ..checks import (definitions, dispatch, frozen_readings, gamma, hypotheses,
                       statement_refute)
 from ..checks import statement_protect, statement_separate
 from ..checks.subjects import Subject
-from ..kernel import render, runinfo, targets
+from ..kernel import runinfo, targets
 from ..kernel.axioms import ALLOWED, KERNEL_REPORT, axioms_of, print_order, verdict
 from ..kernel.compat import adapt
 from ..kernel.lean import Lean, LeanInvocationError, reached
@@ -105,10 +105,11 @@ class ReplayOutcome(_Model):
 _ASSIGNMENT = TypeAdapter(list[tuple[str, str]])
 
 
-def _recheck(out: Path, path: Path, lean: Lean, jobs: int, constants: dict[str, str], *,
+def _recheck(out: Path, path: Path, lean: Lean, jobs: int, ts: targets.TargetSet, *,
              config: str, overlay: Path | None = None,
              expected: set[tuple[str, str]] | None = None, first: tuple[str, str] | None = None) -> list[str]:
     """Why the search in `path` does not replay with these targets and configuration; empty if it does."""
+    constants = {t.id: t.const for t in ts.targets}
     path = _inside(out, path)
     bounds = loop.Bounds.model_validate_json(_inside(out, path / loop.BOUNDS).read_bytes())
     recorded = {row.target for row in bounds.targets}
@@ -125,8 +126,12 @@ def _recheck(out: Path, path: Path, lean: Lean, jobs: int, constants: dict[str, 
         _inside(out, cert)
         _inside(out, path / "recheck" / cert.stem / "Batch.lean")
         _inside(out, path / "recheck" / cert.stem / "lean.log")
+        for phase in ("extract", "verify"):
+            _inside(out, path / "recheck" / cert.stem / phase / "Batch.lean")
+            _inside(out, path / "recheck" / cert.stem / phase / "lean.log")
+            _inside(out, path / "recheck" / cert.stem / phase / "proof.json")
     _inside(out, path / "findings.tsv")
-    loop.recheck(path, lean, overlay, jobs)
+    loop.recheck(path, lean, overlay, jobs, target_set=ts)
     try:
         hits = loop.confirmed_findings(path)
     except ValueError as exc:
@@ -157,13 +162,13 @@ def _recheck(out: Path, path: Path, lean: Lean, jobs: int, constants: dict[str, 
     return []
 
 
-def recheck_search(out: Path, path: Path, lean: Lean, jobs: int, constants: dict[str, str], *,
+def recheck_search(out: Path, path: Path, lean: Lean, jobs: int, ts: targets.TargetSet, *,
                    config: str, overlay: Path, expected: set[tuple[str, str]] | None = None) -> list[str]:
     """Replay an overlay search with the same candidate, target and witness checks as a subject audit; return
     why it does not replay, empty if it does."""
     if not _inside(out, overlay).is_dir():
         raise FileNotFoundError(overlay)
-    return _recheck(out, path, lean, jobs, constants, config=config, overlay=overlay, expected=expected)
+    return _recheck(out, path, lean, jobs, ts, config=config, overlay=overlay, expected=expected)
 
 
 def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean, jobs: int,
@@ -216,7 +221,7 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
                 base.imports = statement_separate.against_solution(
                     base.imports, challenges, audit.binding.solution_module)
             frozen: frozen_readings.FrozenReference | None = None
-            if cfg.audit.search == "agent" and separation.sample.startswith("published:"):
+            if separation.sample.startswith("published:"):
                 try:
                     frozen = frozen_readings.verified(base, separation.declaration, lean, location.parent / "frozen",
                                                       Path(tempfile.mkdtemp(dir=work)))
@@ -258,8 +263,21 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
                             f"edit {edit.id}: records an agent separation beside a mechanical search"])
                         continue
                     expected = {(hit.claim, hit.key) for hit in edit.separations if hit.key is not None}
+                    try:
+                        goals = statement_separate.survivor_goals(
+                            base, lean, location.parent, edit, separation.declaration,
+                            Path(tempfile.mkdtemp(dir=work)), frozen, overlay=overlay, excluded=gated_out)
+                    except (dispatch.ReferenceContentError, ValueError, LeanInvocationError) as exc:
+                        failures += replay_failures(run, separate, [f"the goals do not rebuild: {exc}"], edit=edit.id)
+                        continue
+                    rebuilt_ids = {t.id for t in goals.targets}
+                    if rebuilt_ids != selected:
+                        failures += replay_failures(run, separate, [
+                            f"the recorded search targets {sorted(selected)} are not the rebuilt "
+                            f"{sorted(rebuilt_ids)}"], edit=edit.id)
+                        continue
                     failures += replay_failures(run, separate, _recheck(
-                        out, fuzz, lean, jobs, {key: allowed[key] for key in selected}, overlay=overlay,
+                        out, fuzz, lean, jobs, goals, overlay=overlay,
                         config=edit.search_config, expected=expected), edit=edit.id)
             continue
         step = _SEARCH_STEPS.get(Path(item.path).as_posix())
@@ -267,7 +285,7 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
             raise ValueError(f"{path}: unknown project search step {item.path}")
         config = _proved_targets(ts, ref, shapes[ref.oracle], routes, audit.tier, step, cfg)
         failures += replay_failures(run, Path(item.path).as_posix(), _recheck(
-            out, location / "search", lean, jobs, {t.id: t.const for t in ts.targets}, config=config))
+            out, location / "search", lean, jobs, ts, config=config))
     refuting = [arm for arm in audit.agents if arm.direction == "refute"]
     proving = [arm for arm in audit.agents if (arm.direction, arm.step) == ("prove", "definitions")]
     if (audit.agents and audit.search != "agent") or ((refuting or proving) and ref is None):
@@ -864,7 +882,7 @@ def _replay_subjects(out: Path, state: ProjectAuditRecord, project: Project, lea
             if (search_dir / "summary.json").is_file():
                 ts = _open_targets(project, selected, worker.mathlib)
                 # Rewrites recheck.tsv for inspection; the subject has already failed for its status.
-                _recheck(out, search_dir, lean, jobs, {t.id: t.const for t in ts.targets},
+                _recheck(out, search_dir, lean, jobs, ts,
                          config=_search_config(ts, worker.config))
             continue
         result = report.OpenStatementReport.model_validate_json(_inside(out, path / _OPEN_FILE).read_bytes())
@@ -978,7 +996,7 @@ def _replay_subjects(out: Path, state: ProjectAuditRecord, project: Project, lea
                 f"the recorded search target {result.search.target} is not the rebuilt {target.id}"])
             continue
         failures += replay_failures(entry.run, _OPEN_STEP, _recheck(
-            out, path / subject.OPEN_SEARCH, lean, jobs, {target.id: target.const},
+            out, path / subject.OPEN_SEARCH, lean, jobs, ts,
             config=_search_config(ts, worker.config), first=first, expected=set()))
         if result.agents:
             failures += replay_failures(entry.run, _OPEN_STEP, [
@@ -1508,23 +1526,33 @@ def _edit_record(claim: ProofClaim, build: ReplayBuild) -> tuple[_SeparationRun,
 
 
 def _separation_witness(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
-    """A search's separation witness: rebuild its edit (`_rebuild`), check its candidate key against the recorded
-    search configuration, and check the certificate with the rebuilt overlay in front of the build.
+    """A search's separation witness: rebuild its edit (`_rebuild`), rebuild the goals the edit searched, check its
+    candidate key against the recorded search configuration, and verify its certificate frame and kernel proof term
+    against the rebuilt goal with the rebuilt overlay in front of the build.
 
     A published-guarded run searched the frozen readings the edit reaches: the recorded configuration must be theirs,
-    and the certificate a candidate of the frozen reading (render.candidate_text)."""
+    and the certificate a candidate of the frozen reading."""
     rebuilt = _rebuild(claim, build)
     if isinstance(rebuilt, ClaimCheck):
         return rebuilt.model_copy(update={"claim": claim})
     run, record = _edit_record(claim, build)
     if claim.key is None or claim.assignment is None or record.search_config is None:
         return _failed(claim, f"{claim.target} is not a search witness of a recorded configuration")
-    name = render.candidate_name(claim.key)
     text = (build.subject_dir(claim) / claim.certificate).read_text()
     if run.frozen is None:
-        const = rebuilt.constants.get(claim.target)
-        if const is None:
+        if claim.target not in rebuilt.constants:
             return _failed(claim, f"{claim.target} is not a search target of the reference")
+        try:
+            goals = statement_separate.survivor_goals(
+                run.base, build.lean, build.subject_dir(claim) / claim.step, record, run.report.declaration,
+                build.job(), None, overlay=rebuilt.overlay, excluded=statement_separate.gated_out(run.report))
+        except (dispatch.ReferenceContentError, ValueError, LeanInvocationError) as exc:
+            return _failed(claim, f"the goals at the rebuilt edit {claim.edit} do not rebuild: {exc}")
+        found = [t for t in goals.targets if t.id == claim.target]
+        if len(found) != 1:
+            return _failed(claim, f"{claim.target} is not a rebuilt search target at edit {claim.edit}")
+        [target] = found
+        const = target.const
     else:
         goals = run.frozen.select(rebuilt.readings)
         if claim.edit != "identity":
@@ -1538,17 +1566,22 @@ def _separation_witness(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
             return _failed(claim, f"{claim.target} is not a frozen reading the edit reaches")
         [target] = found
         const = target.const
-        try:
-            render.candidate_text(goals, target, name, text)
-        except ValueError as exc:
-            return _failed(claim, f"the certificate is not a candidate of the frozen reading: {exc}")
     try:
         key = candidate_key(record.search_config, const, _ASSIGNMENT.validate_json(claim.assignment))
     except ValueError as exc:
         return _failed(claim, f"the recorded assignment is malformed: {exc}")
     if key != claim.key:
         return _failed(claim, f"certificate {claim.key} is not the recorded candidate, whose key is {key}")
-    return _kernel(claim, build, text, name, overlay=rebuilt.overlay, timeout=loop.BATCH_TIMEOUT, clean=True)
+    try:
+        status, detail, axioms = loop.verify_certificate(
+            build.job(), build.lean, rebuilt.overlay, goals, target, claim.key, text, timeout=loop.BATCH_TIMEOUT)
+    except LeanInvocationError as exc:
+        return _failed(claim, f"Lean did not run: {exc}")
+    extra = sorted(set(axioms or ()) - ALLOWED)
+    if status != "refuted":
+        return _failed(claim, f"the certificate does not check: {detail}").model_copy(
+            update={"axioms": axioms, "extra_axioms": extra})
+    return ClaimCheck(claim=claim, status="checked", checker="kernel", axioms=axioms, extra_axioms=extra)
 
 
 def _agent_witness(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:

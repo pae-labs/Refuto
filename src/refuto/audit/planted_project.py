@@ -469,7 +469,6 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
             if set(audit.definition_witnesses) != set(stored.edit_ids):
                 return fail(f"{report.PLANTED_AUDIT_FILE} records witnesses for edits "
                             f"{sorted(audit.definition_witnesses)}, not the planned {sorted(stored.edit_ids)}", step)
-            constants = {t.id: t.const for t in ts.targets}
             config = _search_config(ts, stored.config.search)
             searched = [row.id for row in rows if row.status in ("detected", "undetected", "search-incomplete")]
             if cfg.audit.search == "agent" and list(audit.agents) != searched:
@@ -523,7 +522,7 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
                     return fail(f"edit {row.id}: the witnesses refute {sorted(claims)}, but the row records "
                                 f"{sorted(row.refuted())}", step)
                 failures += audit_replay.replay_failures(sample, step, audit_replay.recheck_search(
-                    out, fuzz, lean, jobs, constants, config=config, overlay=base / "overlay",
+                    out, fuzz, lean, jobs, ts, config=config, overlay=base / "overlay",
                     expected=witnesses), edit=row.id)
             continue
         step = "statement/separate"
@@ -672,5 +671,5 @@ def _replay_separation(out: Path, run: Path, lean: Lean, jobs: int, ts: targets.
         if len(witnesses) != len(row.separations):
             return fail(row.id, "records a separation twice")
         failures += audit_replay.replay_failures(sample, step, audit_replay.recheck_search(
-            out, fuzz, lean, jobs, constants, config=config, overlay=overlay, expected=witnesses), edit=row.id)
+            out, fuzz, lean, jobs, selected, config=config, overlay=overlay, expected=witnesses), edit=row.id)
     return failures

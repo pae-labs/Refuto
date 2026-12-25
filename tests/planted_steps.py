@@ -199,8 +199,9 @@ def fake_planted_steps(monkeypatch: pytest.MonkeyPatch, package: Project, *, cha
             closures["Fixture"] = "after"
         return sep, 0
 
-    def recheck(run: Path, _lean: Lean, overlay: Path, jobs: int) -> None:
-        assert overlay == run.parent / "overlay" and overlay.is_dir() and jobs == 1
+    def recheck(run: Path, _lean: Lean, overlay: Path, jobs: int, *,
+                target_set: targets.TargetSet | None = None) -> None:
+        assert overlay == run.parent / "overlay" and overlay.is_dir() and jobs == 1 and target_set is not None
         replayed.append(run)
         (run / "recheck.tsv").write_text("".join(
             f"{cert.stem}\trefuted\tnone\n" for cert in (run / "findings").glob("*.lean")))

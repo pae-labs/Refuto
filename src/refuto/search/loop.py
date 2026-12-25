@@ -27,6 +27,7 @@ from itertools import islice
 from math import isfinite
 import json
 import random
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -37,7 +38,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ..kernel import evaluate, render, runinfo
 from . import catalog
-from ..kernel.axioms import KERNEL_REPORT, Status, verdict
+from ..kernel.axioms import ALLOWED, KERNEL_REPORT, Status, axioms_of, verdict
 from ..kernel.choice import Choice
 from .catalog import Assignment, Drawn, assignments
 from ..kernel.lean import Lean, LeanInvocationError, LeanResult, load_upstream, reached
@@ -669,10 +670,78 @@ def run(ts: TargetSet, run_dir: Path, budget: Budget, *, batch_size: int = 40, j
     return summary
 
 
-def recheck(run_dir: Path, lean: Runner, overlay: Path | None = None, jobs: int = 8) -> list[tuple[str, str, str]]:
-    """Check every certificate alone, away from the batch it was found in, `jobs` at a time."""
+def verify_certificate(job: Path, lean: Runner, overlay: Path | None, ts: TargetSet, target: Target,
+                       key: str, certificate: str,
+                       timeout: float = BATCH_TIMEOUT) -> tuple[Status, str, list[str] | None]:
+    """Validate `certificate`'s frame, extract its proof term, and check that term in a clean Lean process
+    against the host-rebuilt negation goal of `target` with kernel typechecking enabled."""
+    name = render.candidate_name(key)
+    try:
+        extract_text = render.render_candidate_extract(ts, target, name, certificate)
+    except ValueError as exc:
+        return "error", str(exc), None
+    extract_job = job / "extract"
+    proof_file = extract_job / "proof.json"
+    if proof_file.exists():
+        proof_file.unlink()
+    extracted = lean.run(extract_job, extract_text, overlay, timeout=timeout)
+    if extracted.returncode != 0 or not proof_file.is_file():
+        axioms = axioms_of(extracted.output, name)
+        if axioms is not None:
+            if "sorryAx" in axioms:
+                return "not-refuted", "closed with sorry", axioms
+            bad = [a for a in axioms if a not in ALLOWED]
+            if bad:
+                return "error", "disallowed axioms: " + " ".join(bad), axioms
+        return "error", f"certificate proof extraction failed (exit {extracted.returncode})", axioms
+    verify_job = job / "verify"
+    verify_job.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(proof_file, verify_job / "proof.json")
+    verify_text = render.render_candidate_verify(ts, target, name)
+    verified = lean.run(verify_job, verify_text, overlay, timeout=timeout)
+    if not reached(verified, f"{KERNEL_REPORT}{name}\t", verify_job / "lean.log") or verified.returncode != 0:
+        return "error", f"certificate verification failed (exit {verified.returncode})", None
+    status, detail = verdict(verified.output, name)
+    return status, detail, axioms_of(verified.output, name)
+
+
+def _finding_targets(run_dir: Path) -> dict[str, str] | None:
+    """Map each finding key in `findings.tsv` to its target id, or None if the ledger is missing or malformed."""
+    path = run_dir / "findings.tsv"
+    if not path.is_file():
+        return None
+    mapping: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        row = line.split("\t", 5)
+        if len(row) != 6 or row[1] in mapping:
+            return None
+        mapping[row[1]] = row[0]
+    return mapping
+
+
+def recheck(run_dir: Path, lean: Runner, overlay: Path | None = None, jobs: int = 8, *,
+            target_set: TargetSet | None = None) -> list[tuple[str, str, str]]:
+    """Check every certificate alone, away from the batch it was found in, `jobs` at a time.
+
+    When `target_set` is given, each certificate's frame and kernel proof term are verified against the
+    rebuilt target in `target_set` rather than trusting the certificate file's own theorem statement."""
+    by_id = {t.id: t for t in target_set.targets} if target_set is not None else {}
+    finding_targets = _finding_targets(run_dir) if target_set is not None else None
+
     def replay(cert: Path) -> tuple[str, str, str]:
-        status, detail = _replay(run_dir, lean, overlay, cert.stem, cert.read_text())
+        if target_set is None:
+            status, detail = _replay(run_dir, lean, overlay, cert.stem, cert.read_text())
+            return cert.stem, status, detail
+        if finding_targets is None:
+            return cert.stem, "error", "malformed or missing findings.tsv"
+        target_id = finding_targets.get(cert.stem)
+        if target_id is None:
+            return cert.stem, "error", f"certificate {cert.stem} is not recorded in findings.tsv"
+        target = by_id.get(target_id)
+        if target is None:
+            return cert.stem, "error", f"certificate {cert.stem} names unknown target {target_id}"
+        status, detail, _ = verify_certificate(
+            run_dir / "recheck" / cert.stem, lean, overlay, target_set, target, cert.stem, cert.read_text())
         return cert.stem, status, detail
 
     with ThreadPoolExecutor(jobs) as pool:

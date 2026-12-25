@@ -479,6 +479,110 @@ def _with_axiom(text: str) -> str:
             f"{report}{tail}")
 
 
+def _with_trivial_statement(text: str) -> str:
+    """Keep the exact frame (imports, reference block, `#print axioms`, kernel query) and replace only the
+    candidate theorem's statement and proof with `True := trivial`."""
+    head, marker, rest = text.rpartition("\nset_option maxHeartbeats")
+    decl_line, _, after_decl = rest.partition("\n")
+    assert marker and decl_line, text
+    thm_line, _, after_thm = after_decl.partition("\n")
+    thm_head, colon, _ = thm_line.partition(" : ")
+    assert colon and thm_head.startswith("theorem "), text
+    _, report, tail = after_thm.partition("\n\n#print axioms")
+    assert report, text
+    return f"{head}{marker}{decl_line}\n{thm_head} : True := trivial{report}{tail}"
+
+
+def _with_spoofed_exit(text: str) -> str:
+    """Keep the exact frame, but try to forge stdout and terminate Lean early inside the candidate body."""
+    head, marker, rest = text.rpartition("\nset_option maxHeartbeats")
+    _, _, after_decl = rest.partition("\n")
+    thm_line, _, after_thm = after_decl.partition("\n")
+    thm_head, colon, _ = thm_line.partition(" : ")
+    assert marker and colon and thm_head.startswith("theorem "), text
+    name = thm_head.removeprefix("theorem ").strip()
+    _, report, tail = after_thm.partition("\n\n#print axioms")
+    assert report, text
+    spoof = (
+        "open Lean Elab Command in\n"
+        "run_cmd do\n"
+        f'  IO.println "\'{name}\' does not depend on any axioms"\n'
+        f'  IO.println "refuto.kernel\\t{name}\\ttrue"\n'
+        "  IO.Process.exit 0"
+    )
+    return f"{head}\n{spoof}{report}{tail}"
+
+
+@pytest.mark.lean
+@pytest.mark.parametrize(("kind", "tamper"), [
+    ("refutation", "trivial-statement"),
+    ("refutation", "modified-reference"),
+    ("refutation", "spoofed-exit"),
+    ("separation", "trivial-statement"),
+    ("separation", "spoofed-exit"),
+])
+def test_replay_rejects_a_certificate_whose_statement_or_frame_was_tampered(
+        full: tuple[Invoked, api.TestSummary, Path], tmp_path: Path, kind: str, tamper: str) -> None:
+    """Replay checks every mechanical-search certificate's frame and verifies its proof term in a clean Lean
+    kernel against the independently rebuilt claim, rejecting statement swaps, edited reference blocks, and
+    spoofed-output commands."""
+    out = _copy_run(full, tmp_path)
+    [target_claim, *_] = [c for c in claims.claims(out) if c.kind == kind and c.prover == "search"]
+    certificate = out / target_claim.subject / target_claim.certificate
+    original = certificate.read_text()
+    if tamper == "trivial-statement":
+        certificate.write_text(_with_trivial_statement(original))
+    elif tamper == "modified-reference":
+        updated = original.replace("theorem three_not_even : ¬ Minimal.IsEven 3 := sorry",
+                                   "theorem three_not_even : False := sorry")
+        assert updated != original
+        certificate.write_text(updated)
+    else:
+        certificate.write_text(_with_spoofed_exit(original))
+    outcome = audit_replay.replay(out, jobs=4)
+    assert outcome.status == 1
+    assert outcome.claims is not None
+    [checked] = [row for row in outcome.claims if row.claim == target_claim]
+    assert checked.status == "failed"
+
+
+@pytest.mark.lean
+def test_replay_rejects_a_frozen_separation_certificate_with_a_swapped_statement(
+        guarded: tuple[api.TestSummary, Path], tmp_path: Path) -> None:
+    """Even with the exact frozen-reading frame preserved, replacing a separation certificate's theorem statement
+    with `True := trivial` fails kernel verification against the frozen reading."""
+    out = _copy(guarded[1], tmp_path)
+    [witness, *_] = [c for c in claims.claims(out) if c.kind == "separation" and c.prover == "search"]
+    certificate = out / witness.subject / witness.certificate
+    certificate.write_text(_with_trivial_statement(certificate.read_text()))
+    outcome = audit_replay.replay(out, jobs=4)
+    assert outcome.status == 1
+    [checked] = [row for row in _separations(outcome) if row.claim == witness]
+    assert checked.status == "failed"
+
+
+@pytest.mark.lean
+def test_planted_replay_rejects_a_certificate_with_a_swapped_statement(
+        fixture_dir: Path, tmp_path: Path) -> None:
+    """Planted-audit replay rejects a certificate whose theorem statement no longer matches the target claim."""
+    config = tmp_path / "planted.toml"
+    config.write_text(
+        '[audit]\nsteps = ["statement"]\ntier = "full"\n\n'
+        '[planted]\nsample = "edits/minimal.toml"\nreference = "Reference.lean"\nselection = "hand"\n'
+    )
+    shutil.copytree(fixture_dir / "edits", tmp_path / "edits")
+    shutil.copyfile(fixture_dir / "Reference.lean", tmp_path / "Reference.lean")
+    out = tmp_path / "planted-out"
+    _main(["audit", str(fixture_dir / "minimal"), "--config", str(config), "--run-dir", str(out),
+           "-t", "30s", "--jobs", "2"], tmp_path)
+    assert _main(["replay", str(out), "--jobs", "2"], tmp_path).code == 0
+    [cert, *_] = sorted((out / "statement/separate/minimal/edits" / EDIT / "fuzz/findings").glob("*.lean"))
+    cert.write_text(_with_trivial_statement(cert.read_text()))
+    replayed = _main(["replay", str(out), "--jobs", "2"], tmp_path)
+    assert replayed.code == 1
+    assert cert.stem in replayed.err
+
+
 @pytest.mark.lean
 def test_a_changed_build_refuses_the_replay(full: tuple[Invoked, api.TestSummary, Path], tmp_path: Path) -> None:
     """A rebuilt project whose solution changed voids every witness: replay exits 2 and checks none."""
