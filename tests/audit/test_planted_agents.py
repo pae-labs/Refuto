@@ -269,10 +269,12 @@ def test_a_moved_planted_audit_replays_its_agent_arms(tmp_path: Path, monkeypatc
     assert planted_project.replay(moved, jobs=1).status == 0
     # The stages' replays of the definitions and separation certificates, then the moved audit's.
     assert replayed == ["refuted"] * 5
-    # The identity row's claim was not refuted: its prove goal is rebuilt against the moved overlay.
-    assert signed == [moved / "definitions/sample/edits/identity/overlay",
-                      moved / "definitions/sample/edits/changed/overlay",
-                      moved / "statement/separate/sample/edits/changed/overlay"]
+    # The identity row's claim was not refuted: its prove goal is rebuilt too. Lean reads every goal at the edit
+    # compiled again, not at the build output the audit left.
+    rebuilt = [overlay for overlay in signed if overlay is not None]
+    assert [(overlay.parent.name, overlay.name) for overlay in rebuilt] == [
+        ("identity", "overlay"), ("changed", "overlay"), ("changed", "proof-overlay")] and len(signed) == 3
+    assert not any(overlay.is_relative_to(moved / step) for overlay in rebuilt for step in ("definitions", "statement"))
 
 
 @pytest.mark.parametrize(("damage", "step", "reason"), [

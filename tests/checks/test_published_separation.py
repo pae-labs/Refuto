@@ -3,10 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXTURES, STAGE0_ELAN, lake_build
+from conftest import FIXTURES, STAGE0_ELAN, lake_build, recheck_published
 from refuto.audit import report
 from refuto.checks import gamma, statement_separate
-from refuto.kernel.lean import Lean
 from refuto.kernel.project import open_project
 from refuto.release import bindings, published
 from refuto.search import loop
@@ -127,8 +126,7 @@ def test_unsampled_published_separation(tmp_path: Path) -> None:
     assert {f.claim for f in edit.separations} == {"Reference/claim.reading"}
     [informative] = [f for f in edit.separations if f.guard_in_object]
     assert informative.assignment == '[["n", "1:ℕ"]]'
-    edit_dir = out / "edits" / edit.id
-    rows = loop.recheck(edit_dir / "fuzz", Lean(up, out / "replay-cache"), edit_dir / "overlay", 1)
+    rows = recheck_published(ref, release, up, out, edit.id)
     replay = next(r for r in rows if r[0] == informative.key)
     assert replay[1] == "refuted"
     assert {r[1] for r in rows} == {"refuted"}

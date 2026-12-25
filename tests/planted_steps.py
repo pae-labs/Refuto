@@ -61,6 +61,27 @@ instance_false = true
         search=SearchTable(heartbeats=123, random_arm=False, strong_steps=True, batch=3, stall_after=7))
 
 
+class FakeProofCheck:
+    """edits.ProofCheck without Lean: a compiled module is its source in the overlay, and the proof always survives."""
+
+    def __init__(self, *_: object) -> None:
+        self.chain: tuple[str, ...] = ("Fixture.lean",)
+        self.files: tuple[str, ...] = ()
+
+    def source(self, rel: str) -> str:
+        return rel
+
+    def prepare(self, overlay: Path) -> None:
+        pass
+
+    def compile(self, src: Path, rel: str, overlay: Path, log: Path) -> bool:
+        (overlay / rel).with_suffix(".olean").write_bytes((src / rel).read_bytes())
+        return True
+
+    def check(self, e: Edit, src: Path, overlay: Path, mdir: Path) -> str:
+        return "yes"
+
+
 def fake_planted_steps(monkeypatch: pytest.MonkeyPatch, package: Project, *, changes: bool = False,
                         detected: tuple[str, ...] = ("changed",)) -> tuple[dict[str, str], list[Path]]:
     closures = {"Fixture": "before"}
@@ -83,8 +104,7 @@ def fake_planted_steps(monkeypatch: pytest.MonkeyPatch, package: Project, *, cha
     monkeypatch.setattr(audit_project, "record", record)
     monkeypatch.setattr(audit_plan, "record", record)
     monkeypatch.setattr(planted_project, "require_built", lambda *_: None)
-    monkeypatch.setattr(planted_project.edit_rows, "ProofCheck",
-                        lambda *_: SimpleNamespace(chain=("Fixture.lean",), files=()))
+    monkeypatch.setattr(planted_project.edit_rows, "ProofCheck", FakeProofCheck)
 
     def classify(_: Lean, _job: Path, declarations: list[Declaration]) -> list[Subject]:
         [declaration] = declarations
@@ -199,9 +219,15 @@ def fake_planted_steps(monkeypatch: pytest.MonkeyPatch, package: Project, *, cha
             closures["Fixture"] = "after"
         return sep, 0
 
-    def recheck(run: Path, _lean: Lean, overlay: Path, jobs: int, *,
-                target_set: targets.TargetSet | None = None) -> None:
-        assert overlay == run.parent / "overlay" and overlay.is_dir() and jobs == 1 and target_set is not None
+    def recheck(run: Path, _lean: Lean, overlay: Path, jobs: int, *, target_set: targets.TargetSet,
+                same_version: bool) -> None:
+        # The edit compiled again for the replay, never the build output the run left.
+        assert overlay.is_dir() and not overlay.is_relative_to(run.parent) and jobs == 1 and same_version
+        assert [t.id for t in target_set.targets] == ["Same/agreement"]
+        if any((run / "findings").glob("*.lean")):
+            edit = run.parent.name
+            assert overlay.parent.name == edit
+            assert (overlay / "Fixture.olean").read_text().count("False") == (edit == "changed")
         replayed.append(run)
         (run / "recheck.tsv").write_text("".join(
             f"{cert.stem}\trefuted\tnone\n" for cert in (run / "findings").glob("*.lean")))

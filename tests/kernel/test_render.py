@@ -191,8 +191,8 @@ def test_replay_extract_and_verify_check_frame_and_dedupe_expr_helper():
     assert f"#refuto_replay_capture {name}\n{body}\n#refuto_replay_end\n" in extract
     assert extract.count("namespace Refuto.Checker") == 1
 
-    verify = render_candidate_verify(ts, target, name)
-    assert f"#refuto_replay_verify {name} X.c\n#print axioms {name}\n" in verify
+    verify = render_candidate_verify(ts, target, name, "ab12")
+    assert f"#refuto_replay_verify {name} X.c \"ab12\"\n#print axioms {name}\n" in verify
     assert body not in verify and verify.count("namespace Refuto.Checker") == 1
 
     # Reject a tampered reference block or a body attempting to break out of the capture block.
@@ -208,7 +208,7 @@ def test_replay_extract_and_verify_check_frame_and_dedupe_expr_helper():
                           [Target("t/c", "X.c", "b", ("frozen",))])
     frozen_cert = render_batch(frozen_ts, [(frozen_ts.targets[0], name, body)])
     assert render_candidate_extract(frozen_ts, frozen_ts.targets[0], name, frozen_cert).count("namespace Refuto.Checker") == 1
-    assert render_candidate_verify(frozen_ts, frozen_ts.targets[0], name).count("namespace Refuto.Checker") == 1
+    assert render_candidate_verify(frozen_ts, frozen_ts.targets[0], name, "ab12").count("namespace Refuto.Checker") == 1
 
 
 @pytest.mark.lean

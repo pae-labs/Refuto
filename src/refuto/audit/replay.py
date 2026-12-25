@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -11,7 +12,7 @@ from itertools import count
 from pathlib import Path
 from typing import Literal, Protocol
 
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 
 from .. import manifest
 from ..checks import (definitions, dispatch, frozen_readings, gamma, hypotheses, published_guards, statement_prove,
@@ -29,6 +30,7 @@ from ..release.published import Declaration
 from ..search import loop, refute
 from ..search.agent import stage as agent_stage
 from ..search.agent.adapters import AgentConfig
+from ..search.recorded import AssignmentCheck
 from ..search.seen import candidate_key
 from . import claims as claims_records
 from . import report, subject
@@ -67,6 +69,8 @@ class ClaimCheck(_Model):
     reason: str | None = None
     axioms: list[str] | None = None  # the fresh kernel's axiom report, where this replay read one
     extra_axioms: list[str] = []  # those outside propext, Classical.choice and Quot.sound
+    # How far a checked certificate of a search was compared with its recorded assignment (search.recorded).
+    assignment: AssignmentCheck | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def line(self) -> str:
         return f"{self.claim.where()}: {self.reason}" if self.reason else self.claim.where()
@@ -106,9 +110,12 @@ _ASSIGNMENT = TypeAdapter(list[tuple[str, str]])
 
 
 def _recheck(out: Path, path: Path, lean: Lean, jobs: int, ts: targets.TargetSet, *,
-             config: str, overlay: Path | None = None,
-             expected: set[tuple[str, str]] | None = None, first: tuple[str, str] | None = None) -> list[str]:
-    """Why the search in `path` does not replay with these targets and configuration; empty if it does."""
+             config: str, overlay: Path | None = None, expected: set[tuple[str, str]] | None = None,
+             first: tuple[str, str] | None = None, same_version: bool = True, verify: bool = True) -> list[str]:
+    """Why the search in `path` does not replay with these targets and configuration; empty if it does.
+
+    `same_version` as in `loop.recheck`. Without `verify` only the records are checked, for a caller whose claims
+    check every certificate themselves (`_separation_witness`)."""
     constants = {t.id: t.const for t in ts.targets}
     path = _inside(out, path)
     bounds = loop.Bounds.model_validate_json(_inside(out, path / loop.BOUNDS).read_bytes())
@@ -121,21 +128,17 @@ def _recheck(out: Path, path: Path, lean: Lean, jobs: int, ts: targets.TargetSet
         return [f"summary.json counts {summary.targets} targets, but {loop.BOUNDS} records {len(recorded)}"]
     if runinfo.load(path).config != config:
         return ["the recorded search configuration differs from the rebuilt one"]
-    _inside(out, path / "recheck.tsv")
-    for cert in _inside(out, path / "findings").glob("*.lean"):
-        _inside(out, cert)
-        _inside(out, path / "recheck" / cert.stem / "Batch.lean")
-        _inside(out, path / "recheck" / cert.stem / "lean.log")
-        for phase in ("extract", "verify"):
-            _inside(out, path / "recheck" / cert.stem / phase / "Batch.lean")
-            _inside(out, path / "recheck" / cert.stem / phase / "lean.log")
-            _inside(out, path / "recheck" / cert.stem / phase / "proof.json")
+    certificates = [_inside(out, cert).stem for cert in _inside(out, path / "findings").glob("*.lean")]
     _inside(out, path / "findings.tsv")
-    loop.recheck(path, lean, overlay, jobs, target_set=ts)
+    _inside(out, path / loop.RECHECK)
+    if verify:
+        loop.recheck(path, lean, overlay, jobs, target_set=ts, same_version=same_version)
     try:
-        hits = loop.confirmed_findings(path)
+        hits = loop.confirmed_findings(path) if verify else loop.recorded_findings(path)
+        if sorted(certificates) != sorted(row[1] for row in hits):
+            raise ValueError(f"{path}: certificate replay failed or is incomplete")
     except ValueError as exc:
-        rows = [line.split("\t", 2) for line in (path / "recheck.tsv").read_text().splitlines()]
+        rows = [line.split("\t", 2) for line in (path / loop.RECHECK).read_text().splitlines()] if verify else []
         return [f"certificate {row[0]} replayed as {row[1]}" + (f": {row[2]}" if row[2] else "")
                 for row in rows if len(row) == 3 and row[1] != "refuted"] or [str(exc)]
     for target, key, _, _, _, assignment in hits:
@@ -165,8 +168,8 @@ def _recheck(out: Path, path: Path, lean: Lean, jobs: int, ts: targets.TargetSet
 def recheck_search(out: Path, path: Path, lean: Lean, jobs: int, ts: targets.TargetSet, *,
                    config: str, overlay: Path, expected: set[tuple[str, str]] | None = None) -> list[str]:
     """Replay an overlay search with the same candidate, target and witness checks as a subject audit; return
-    why it does not replay, empty if it does."""
-    if not _inside(out, overlay).is_dir():
+    why it does not replay, empty if it does. `overlay` is the edit compiled again, not the run's."""
+    if not overlay.is_dir():
         raise FileNotFoundError(overlay)
     return _recheck(out, path, lean, jobs, ts, config=config, overlay=overlay, expected=expected)
 
@@ -176,12 +179,16 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
                    challenges: tuple[str, ...] = (), spelling: str | None = None,
                    declarations: tuple[Declaration, ...] = (),
                    tactic_imports: tuple[str, ...] = statement_prove.TACTIC_IMPORTS,
-                   foreign_axioms: tuple[str, ...] = ()) -> list[ReplayFailure]:
+                   foreign_axioms: tuple[str, ...] = (),
+                   claimed: Collection[ProofClaim] = ()) -> list[ReplayFailure]:
     """Why the proved or referenced foreign-axiom subject recorded in `path`, labelled `run` in failures, does not
     replay.
 
     `challenges` are the subject's challenge modules, which an agent-mode separation's goals replace by the
-    solution when they read the reference against it."""
+    solution when they read the reference against it. The certificates of an edit's search whose separations are all
+    among the `claimed` proofs are left to the check of those claims, which compiles the edit again."""
+    witnessed = {(claim.step, claim.edit, claim.target, claim.key, claim.assignment, claim.certificate)
+                 for claim in claimed if claim.subject == run and (claim.kind, claim.prover) == ("separation", "search")}
     audit = report.AuditRecord.model_validate_json(_inside(out, path / report.AUDIT_FILE).read_bytes())
     ref = refs.get(audit.binding.key())
     failures: list[ReplayFailure] = []
@@ -276,9 +283,12 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
                             f"the recorded search targets {sorted(selected)} are not the rebuilt "
                             f"{sorted(rebuilt_ids)}"], edit=edit.id)
                         continue
+                    hits = {(separate, edit.id, hit.claim, hit.key, hit.assignment, f"{separate}/{hit.certificate}")
+                            for hit in edit.separations}
                     failures += replay_failures(run, separate, _recheck(
-                        out, fuzz, lean, jobs, goals, overlay=overlay,
-                        config=edit.search_config, expected=expected), edit=edit.id)
+                        out, fuzz, lean, jobs, goals, overlay=overlay, config=edit.search_config, expected=expected,
+                        same_version=edit.search_config == _search_config(goals, cfg),
+                        verify=not hits <= witnessed), edit=edit.id)
             continue
         step = _SEARCH_STEPS.get(Path(item.path).as_posix())
         if step is None:
@@ -318,12 +328,12 @@ def _replay_proved(out: Path, path: Path, run: str, project: Project, lean: Lean
 
 def replay_claim_proofs(out: Path, run: Path, label: str, step_dir: Path, refuting: Sequence[report.AgentArm],
                         proving: Sequence[report.AgentArm], ts: targets.TargetSet, cfg: AuditConfig, project: Project,
-                        lean: Lean, work: Path, *, overlay: Path | None, forbidden_modules: tuple[str, ...]
-                        ) -> list[ReplayFailure]:
+                        lean: Lean, work: Path, *, overlay: Path | None, forbidden_modules: tuple[str, ...],
+                        recorded_overlay: Path | None = None) -> list[ReplayFailure]:
     """Why the prove arms in `run/step_dir/prove` do not replay; failures name `label`.
 
     The goals are rebuilt: the targets of `ts` (step 2's claims, or an open statement) that no arm of `refuting` certified, each to prove as it stands against
-    `overlay`. The configured arms, in order, must have been given exactly those, and none when there is none. Their
+    `overlay` (`recorded_overlay` as in `check_arm`). The configured arms, in order, must have been given exactly those, and none when there is none. Their
     certificates must replay as `proved`. A claim both refuted and proved is a failure of its own."""
     base = step_dir / "prove"
 
@@ -348,7 +358,8 @@ def replay_claim_proofs(out: Path, run: Path, label: str, step_dir: Path, refuti
     for agent, arm in zip(cfg.agents if goals else (), proving, strict=True):
         where = base / f"agent-{arm.name}"
         try:
-            reason = _goal_arm(out, run, agent, arm, where, list(by_id), by_id, project, scratch, overlay)
+            reason = _goal_arm(out, run, agent, arm, where, list(by_id), by_id, project, scratch, overlay,
+                               recorded_overlay=recorded_overlay)
         except (OSError, ValueError) as exc:
             reason = f"the arm's records do not read: {exc}"
         if reason is not None:
@@ -467,9 +478,9 @@ def _arm_proofs(out: Path, run: Path, step_dir: Path, arm: report.AgentArm) -> d
 
 def _goal_arm(out: Path, run: Path, agent: AgentEntry, arm: report.AgentArm, where: Path, tried: Sequence[str],
               goals: dict[str, HostGoal], project: Project, work: Path, overlay: Path | None = None, *,
-              retired: Collection[str] = frozenset()) -> str | None:
-    """Why one prove or hypotheses arm does not replay against the rebuilt `goals`, checked against `overlay`; None if
-    it does. The arm was given the `retired` goals too, which are not replayed."""
+              retired: Collection[str] = frozenset(), recorded_overlay: Path | None = None) -> str | None:
+    """Why one prove or hypotheses arm does not replay against the rebuilt `goals`, checked against `overlay`
+    (`recorded_overlay` as in `check_arm`); None if it does. The arm was given the `retired` goals too, which are not replayed."""
     if arm.path != where.as_posix():
         return f"recorded directory {arm.path}, not {where.as_posix()}"
     if [t for t in arm.targets if t not in retired] != list(tried) or not set(retired) <= set(arm.targets):
@@ -480,7 +491,7 @@ def _goal_arm(out: Path, run: Path, agent: AgentEntry, arm: report.AgentArm, whe
     summary = agent_stage.StageSummary.model_validate_json(_inside(out, arm_dir / agent_stage.SUMMARY).read_bytes())
     recorded_project = record.project
     if (record.config != AgentConfig.model_validate(agent.model_dump(exclude={"name"}))
-            or list(record.targets) != arm.targets or not _same_overlay(record, overlay, arm_dir)
+            or list(record.targets) != arm.targets or not _same_overlay(record, recorded_overlay or overlay, arm_dir)
             or recorded_project is None
             or (recorded_project.root, recorded_project.label) != (audited_root(project), project.label)):
         return "the recorded run does not match this audit's arm and project"
@@ -558,14 +569,16 @@ def _prove_records(base: Path, jobs: Sequence[statement_prove.Job], goals: Seque
 def _replay_survivor_arms(out: Path, run_dir: Path, label: str | None, step: Path,
                           separation: statement_separate.SeparationReport, edit: statement_separate.EditRecord,
                           base: targets.TargetSet, project: Project, lean: Lean, cfg: AuditConfig,
-                          work: Path, frozen: frozen_readings.FrozenReference | None = None) -> list[ReplayFailure]:
+                          work: Path, frozen: frozen_readings.FrozenReference | None = None, *,
+                          rebuilt: Path | None = None) -> list[ReplayFailure]:
     """Why the agent arms an agent-mode separation run in `run_dir` recorded at one surviving `edit` do not
     replay; failures name the subject `label` and the step `step`.
 
     Every configured arm, in order, must have worked the edit's goals rebuilt from `base` and the edit's
     overlay; the edit is a survivor exactly when some arm's session ran to an end, as each arm's summary on
     disk says; the edit's separations must be exactly the arms' certificates; and each arm must pass
-    `check_arm`, checked against the overlay. The reference may import the solution, so no module is
+    `check_arm`, checked against the overlay: `rebuilt`, the edit compiled again, or else the one the run left. The
+    reference may import the solution, so no module is
     forbidden."""
     def failure(reason: str) -> list[ReplayFailure]:
         return [ReplayFailure(subject=label, step=step.as_posix(), reason=f"edit {edit.id}: {reason}")]
@@ -591,7 +604,8 @@ def _replay_survivor_arms(out: Path, run_dir: Path, label: str | None, step: Pat
     with tempfile.TemporaryDirectory(prefix="refuto-replay-goals-", dir=work) as scratch:
         try:
             ts = statement_separate.survivor_goals(base, lean, run_dir, edit, separation.declaration, Path(scratch),
-                                                   frozen, excluded=statement_separate.gated_out(separation))
+                                                   frozen, overlay=rebuilt,
+                                                   excluded=statement_separate.gated_out(separation))
         except (dispatch.ReferenceContentError, ValueError) as exc:
             return failure(f"the goals do not rebuild: {exc}")
         if [t.id for t in ts.targets] != edit.search_targets or edit.searched != edit.search_targets:
@@ -601,7 +615,7 @@ def _replay_survivor_arms(out: Path, run_dir: Path, label: str | None, step: Pat
         for agent, recorded in zip(cfg.agents, edit.agents, strict=True):
             arm = report.AgentArm(step="statement", **recorded.model_dump(exclude={"worked", "outcomes"}))
             reason = check_arm(out, run_dir, Path("edits") / edit.id, agent, arm, ts, project, Path(scratch),
-                               overlay=overlay, forbidden_modules=())
+                               overlay=rebuilt or overlay, recorded_overlay=overlay, forbidden_modules=())
             if reason is not None:
                 failures += [ReplayFailure(subject=label, step=(step / "edits" / edit.id / f"agent-{arm.name}")
                                            .as_posix(), reason=reason)]
@@ -689,13 +703,14 @@ def _replay_arms(out: Path, run: Path, label: str, step_dir: Path, step: report.
 
 
 def check_arm(out: Path, run: Path, step_dir: Path, agent: AgentEntry, arm: report.AgentArm, ts: targets.TargetSet,
-              project: Project, work: Path, *, overlay: Path | None,
-              forbidden_modules: tuple[str, ...]) -> str | None:
+              project: Project, work: Path, *, overlay: Path | None, forbidden_modules: tuple[str, ...],
+              recorded_overlay: Path | None = None) -> str | None:
     """Why one recorded arm, run in `run/step_dir` on the targets of `ts`, does not replay; None if it does.
 
     The arm must have recorded its configuration, exactly the targets of `ts`, this project, `overlay` (by its
     place relative to the arm directory) and `forbidden_modules`, and its certificates must replay as `refuted`
-    again, with `overlay`, against targets rebuilt from `ts`."""
+    again, with `overlay`, against targets rebuilt from `ts`. Where `overlay` was compiled again for the replay,
+    `recorded_overlay` is the place the arm must have recorded instead."""
     relative = step_dir / f"agent-{arm.name}"
     if arm.path != relative.as_posix():
         return f"recorded directory {arm.path}, not {relative.as_posix()}"
@@ -708,7 +723,7 @@ def check_arm(out: Path, run: Path, step_dir: Path, agent: AgentEntry, arm: repo
     recorded_project = record.project
     if (record.config != AgentConfig.model_validate(agent.model_dump(exclude={"name"}))
             or record.target_set != ts.name or list(record.targets) != expected
-            or not _same_overlay(record, overlay, arm_dir) or record.forbidden_modules != forbidden_modules
+            or not _same_overlay(record, recorded_overlay or overlay, arm_dir) or record.forbidden_modules != forbidden_modules
             or recorded_project is None
             or (recorded_project.root, recorded_project.label) != (audited_root(project), project.label)):
         return "the recorded run does not match this audit's arm and project"
@@ -838,7 +853,7 @@ def replay(out: Path, jobs: int, *, witnesses: ProjectWitnesses | None = None,
         if witnesses is not None:
             failures = witnesses(out, project, lean, jobs, state)
         else:
-            failures = _replay_subjects(out, state, project, lean, jobs, Path(tmp))
+            failures = _replay_subjects(out, state, project, lean, jobs, Path(tmp), found)
             failures += [ReplayFailure(subject=row.subject, step=row.step or None, reason=row.reason)
                          for row in unread]
             replay_build = ReplayBuild(out=out, project=project, lean=lean, work=Path(tmp), state=state,
@@ -856,8 +871,8 @@ def replay(out: Path, jobs: int, *, witnesses: ProjectWitnesses | None = None,
                              failures=tuple(failures), claims=checks)
 
 
-def _replay_subjects(out: Path, state: ProjectAuditRecord, project: Project, lean: Lean, jobs: int, work: Path
-                     ) -> list[ReplayFailure]:
+def _replay_subjects(out: Path, state: ProjectAuditRecord, project: Project, lean: Lean, jobs: int, work: Path,
+                     claimed: Collection[ProofClaim] = ()) -> list[ReplayFailure]:
     worker = _WorkerPlan.model_validate_json(_inside(out, _PLAN_FILE).read_bytes())
     refs, shapes = _inputs(out)
     failures: list[ReplayFailure] = []
@@ -875,7 +890,7 @@ def _replay_subjects(out: Path, state: ProjectAuditRecord, project: Project, lea
                     out, path, entry.run, project, lean, jobs, refs, shapes, worker.config, work,
                     challenges=selected.declaration.challenge_modules,
                     spelling=selected.spelling, declarations=worker.declarations, tactic_imports=worker.tactic_imports,
-                    foreign_axioms=selected.foreign_axioms)
+                    foreign_axioms=selected.foreign_axioms, claimed=claimed)
             continue
         if entry.status != "audited" and not (path / _OPEN_FILE).is_file():
             search_dir = _inside(out, path / subject.OPEN_SEARCH)
@@ -1234,6 +1249,14 @@ class _Rebuilt:
     readings: tuple[str, ...] | None = None  # a screened edit: the reading ids it reaches (`_EditSource.readings`)
 
 
+@dataclass(frozen=True)
+class _SearchedGoals:
+    """The goals the search at one edit had, rebuilt at the rebuilt edit, with the signatures Lean gives them."""
+
+    ts: targets.TargetSet
+    signatures: dict[str, targets.Signature]
+
+
 @dataclass
 class ReplayBuild:
     """The original build and the run records the checkers of claims read; it caches what several claims share."""
@@ -1250,6 +1273,7 @@ class ReplayBuild:
     plans: dict[tuple[str, str], hypotheses.Plan] = field(default_factory=dict)
     edits: dict[tuple[object, ...], _Rebuilt | ClaimCheck] = field(default_factory=dict)
     runs: dict[tuple[str, str], _SeparationRun | str] = field(default_factory=dict)  # by subject and step
+    goals: dict[tuple[str, str, str | None], _SearchedGoals | str] = field(default_factory=dict)  # and edit
 
     def subject_dir(self, claim: ProofClaim) -> Path:
         return _inside(self.out, claim.subject)
@@ -1525,9 +1549,37 @@ def _edit_record(claim: ProofClaim, build: ReplayBuild) -> tuple[_SeparationRun,
     return run, record
 
 
+def _searched_goals(claim: ProofClaim, build: ReplayBuild, rebuilt: _Rebuilt) -> _SearchedGoals | str:
+    """The goals the search at the edit of `claim` had (`_SearchedGoals`), read once per edit; a string says why they
+    do not rebuild."""
+    key = (claim.subject, claim.step, claim.edit)
+    if key not in build.goals:
+        build.goals[key] = _read_searched_goals(claim, build, rebuilt)
+    return build.goals[key]
+
+
+def _read_searched_goals(claim: ProofClaim, build: ReplayBuild, rebuilt: _Rebuilt) -> _SearchedGoals | str:
+    run, record = _edit_record(claim, build)
+    try:
+        if run.frozen is None:
+            goals = statement_separate.survivor_goals(
+                run.base, build.lean, build.subject_dir(claim) / claim.step, record, run.report.declaration,
+                build.job(), None, overlay=rebuilt.overlay, excluded=statement_separate.gated_out(run.report))
+        else:
+            goals = run.frozen.select(rebuilt.readings)
+            if claim.edit != "identity":
+                statement_separate.without_targets(goals, statement_separate.gated_out(run.report))
+            if _search_config(goals, build.worker.config) != record.search_config:
+                return (f"the recorded search configuration at edit {claim.edit} is not that of the frozen readings "
+                        f"the edit reaches")
+        return _SearchedGoals(goals, loop.signatures(goals, build.lean, build.job(), rebuilt.overlay))
+    except (dispatch.ReferenceContentError, ValueError, LeanInvocationError) as exc:
+        return f"the goals at the rebuilt edit {claim.edit} do not rebuild: {exc}"
+
+
 def _separation_witness(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
     """A search's separation witness: rebuild its edit (`_rebuild`), rebuild the goals the edit searched, check its
-    candidate key against the recorded search configuration, and verify its certificate frame and kernel proof term
+    candidate key against the recorded search configuration, and verify its certificate (`loop.verify_certificate`)
     against the rebuilt goal with the rebuilt overlay in front of the build.
 
     A published-guarded run searched the frozen readings the edit reaches: the recorded configuration must be theirs,
@@ -1539,49 +1591,35 @@ def _separation_witness(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
     if claim.key is None or claim.assignment is None or record.search_config is None:
         return _failed(claim, f"{claim.target} is not a search witness of a recorded configuration")
     text = (build.subject_dir(claim) / claim.certificate).read_text()
-    if run.frozen is None:
-        if claim.target not in rebuilt.constants:
-            return _failed(claim, f"{claim.target} is not a search target of the reference")
-        try:
-            goals = statement_separate.survivor_goals(
-                run.base, build.lean, build.subject_dir(claim) / claim.step, record, run.report.declaration,
-                build.job(), None, overlay=rebuilt.overlay, excluded=statement_separate.gated_out(run.report))
-        except (dispatch.ReferenceContentError, ValueError, LeanInvocationError) as exc:
-            return _failed(claim, f"the goals at the rebuilt edit {claim.edit} do not rebuild: {exc}")
-        found = [t for t in goals.targets if t.id == claim.target]
-        if len(found) != 1:
-            return _failed(claim, f"{claim.target} is not a rebuilt search target at edit {claim.edit}")
-        [target] = found
-        const = target.const
-    else:
-        goals = run.frozen.select(rebuilt.readings)
-        if claim.edit != "identity":
-            statement_separate.without_targets(goals, statement_separate.gated_out(run.report))
-        search = build.worker.config.search
-        if loop.search_config(goals, search.heartbeats, search.random_arm, search.strong_steps) != record.search_config:
-            return _failed(claim, f"the recorded search configuration at edit {claim.edit} is not that of the frozen "
-                                  f"readings the edit reaches")
-        found = [t for t in goals.targets if t.id == claim.target]
-        if len(found) != 1:
-            return _failed(claim, f"{claim.target} is not a frozen reading the edit reaches")
-        [target] = found
-        const = target.const
+    if run.frozen is None and claim.target not in rebuilt.constants:
+        return _failed(claim, f"{claim.target} is not a search target of the reference")
+    goals = _searched_goals(claim, build, rebuilt)
+    if isinstance(goals, str):
+        return _failed(claim, goals)
+    found = [t for t in goals.ts.targets if t.id == claim.target]
+    if len(found) != 1:
+        return _failed(claim, f"{claim.target} is not a rebuilt search target at edit {claim.edit}"
+                       if run.frozen is None else f"{claim.target} is not a frozen reading the edit reaches")
+    [target] = found
     try:
-        key = candidate_key(record.search_config, const, _ASSIGNMENT.validate_json(claim.assignment))
+        assignment = _ASSIGNMENT.validate_json(claim.assignment)
     except ValueError as exc:
         return _failed(claim, f"the recorded assignment is malformed: {exc}")
-    if key != claim.key:
+    if (key := candidate_key(record.search_config, target.const, assignment)) != claim.key:
         return _failed(claim, f"certificate {claim.key} is not the recorded candidate, whose key is {key}")
     try:
-        status, detail, axioms = loop.verify_certificate(
-            build.job(), build.lean, rebuilt.overlay, goals, target, claim.key, text, timeout=loop.BATCH_TIMEOUT)
+        result = loop.verify_certificate(
+            build.lean, rebuilt.overlay, goals.ts, target, claim.key, text,
+            signature=goals.signatures.get(target.const), assignment=assignment,
+            same_version=record.search_config == _search_config(goals.ts, build.worker.config))
     except LeanInvocationError as exc:
         return _failed(claim, f"Lean did not run: {exc}")
-    extra = sorted(set(axioms or ()) - ALLOWED)
-    if status != "refuted":
-        return _failed(claim, f"the certificate does not check: {detail}").model_copy(
-            update={"axioms": axioms, "extra_axioms": extra})
-    return ClaimCheck(claim=claim, status="checked", checker="kernel", axioms=axioms, extra_axioms=extra)
+    extra = sorted(set(result.axioms or ()) - ALLOWED)
+    if result.status != "refuted":
+        return _failed(claim, f"the certificate does not check: {result.detail}").model_copy(
+            update={"axioms": result.axioms, "extra_axioms": extra})
+    return ClaimCheck(claim=claim, status="checked", checker="kernel", axioms=result.axioms, extra_axioms=extra,
+                      assignment=result.assignment)
 
 
 def _agent_witness(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
@@ -1637,7 +1675,11 @@ def _by_record_replay(claim: ProofClaim, build: ReplayBuild) -> ClaimCheck:
                and (failure.step is None or _within(claim.step, failure.step) or _within(failure.step, claim.step))]
     if reasons:
         return _failed(claim, "; ".join(reasons), "record-replay")
-    return ClaimCheck(claim=claim, status="checked", checker="record-replay")
+    assignment: AssignmentCheck | None = None
+    if claim.prover == "search" and claim.key is not None:
+        search_dir = _inside(build.out, Path(claim.subject) / claim.certificate).parent.parent
+        assignment = loop.assignment_checks(search_dir).get(claim.key)
+    return ClaimCheck(claim=claim, status="checked", checker="record-replay", assignment=assignment)
 
 
 # One checker per kind of claim and prover.
@@ -1686,6 +1728,9 @@ def claim_lines(checks: Sequence[ClaimCheck]) -> list[str]:
               for row in checks if row.extra_axioms]
     if reconstructed := sum(row.claim.source == "reconstructed" for row in checks):
         lines.append(f"{reconstructed} claims were read from records written before goals.jsonl and attempts.jsonl.")
+    if partial := Counter(row.assignment for row in checks if row.assignment not in (None, "rebuilt")):
+        lines.append(f"{partial.total()} checked refutations were not fully compared with their recorded assignments: "
+                     + ", ".join(f"{number} {check}" for check, number in sorted(partial.items(), key=str)) + ".")
     lines.append("Replay checks recorded proofs only: it does not finish interrupted work, and a run without "
                  "findings is not shown to have no counterexample.")
     return lines

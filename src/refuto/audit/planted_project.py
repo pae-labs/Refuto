@@ -6,6 +6,7 @@ edit.
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 import tempfile
 import traceback
@@ -31,7 +32,7 @@ from ..release.published import Declaration
 from ..search import loop
 from ..search.seen import candidate_key
 from . import plan as audit_plan, project as audit_project, replay as audit_replay, report
-from .config import AuditConfig, ConfigError, SearchTable
+from .config import AuditConfig, ConfigError, PlantedTable, SearchTable
 from .report import PlantedAuditInput, PlantedAuditRecord, PlantedNotRun
 from .subject import Controls, agent_arm, arms_worked, prove_unrefuted, survivor_agents
 
@@ -158,7 +159,7 @@ def plan(project: Project, cfg: AuditConfig) -> PlantedPlan:
             dest.write_bytes(data)
             return dest
 
-        recipe_dir = Path("recipe")
+        recipe_dir = _RECIPE
         try:
             saved = snapshot(path, recipe_dir / path.name)
             generated = Path("generated") / f"{path.stem}.toml"
@@ -175,7 +176,7 @@ def plan(project: Project, cfg: AuditConfig) -> PlantedPlan:
         spec = spec.model_copy(update={"path": path})
         if table.control is not None:
             try:
-                control = snapshot(table.control, Path("control.toml"))
+                control = snapshot(table.control, _CONTROL)
                 rows.extend(statement_separate.control_edits(control, spec.name))
                 edit_rows.validate_edit_ids(rows)
             except (OSError, ValueError, manifest.Bad) as exc:
@@ -409,6 +410,85 @@ def _search_config(ts: targets.TargetSet, settings: SearchTable) -> str:
     return loop.search_config(ts, settings.heartbeats, settings.random_arm, settings.strong_steps)
 
 
+_RECIPE: Path = Path("recipe")  # the saved recipe and its generated edits, in OUT
+_CONTROL: Path = Path("control.toml")
+
+
+def _saved_edits(out: Path, table: PlantedTable) -> list[edit_rows.Edit]:
+    """The edits the audit planned, read from the recipe and control saved in OUT."""
+    spec = edit_rows.recipe(audit_project._inside(out, _RECIPE / table.sample.name))
+    rows = edit_rows.edits_of(spec, table.selection)
+    if table.control is not None:
+        rows.extend(statement_separate.control_edits(audit_project._inside(out, _CONTROL), spec.name))
+    edit_rows.validate_edit_ids(rows)
+    return rows
+
+
+class _EditNotRebuilt(ValueError):
+    """An edit the audit compiled does not compile again."""
+
+
+@dataclass
+class _Overlays:
+    """The edits of a planted audit compiled again from its saved recipe and the project's sources.
+
+    The build output under `edits/<id>/overlay` is as anyone left it, and a changed `.olean` there could make a
+    claim false, so a replay gives Lean these overlays instead. Each is compiled once, when first asked for."""
+
+    project: Project
+    lean: Lean
+    recipe: edit_rows.Recipe
+    edits: dict[str, edit_rows.Edit]
+    options: Sequence[str]
+    jobs: int
+    work: Path
+    proof: edit_rows.ProofCheck | None = None
+
+    def _proof(self) -> edit_rows.ProofCheck:
+        if self.proof is None:
+            self.proof = edit_rows.ProofCheck(self.lean, self.project, self.recipe.solution_module, self.recipe.chain,
+                                              self.work, self.options, self.jobs)
+        return self.proof
+
+    def empty(self) -> Path:
+        """An overlay without modules."""
+        overlay = self.work / "empty"
+        overlay.mkdir(exist_ok=True)
+        return overlay
+
+    def definitions(self, id: str) -> Path:
+        """The overlay the definitions step searched: the edited chain, without the published proof."""
+        base = self.work / "edits" / id
+        src, overlay = base / "src", base / "overlay"
+        if base.is_dir():
+            return overlay
+        proof, edit = self._proof(), self.edits[id]
+        overlay.mkdir(parents=True)
+        for file in dict.fromkeys([*proof.chain, *proof.files]):
+            destination = src / edit_rows.relative_file(file)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(edit_rows.package_source(self.project, proof.source(file)), destination)
+        if edit.prog:
+            edit_rows.sed(edit.prog, src / proof.chain[0])
+        proof.prepare(overlay)
+        for file in proof.chain:
+            if not proof.compile(src, file, overlay, base):
+                raise _EditNotRebuilt(f"edit {id}: {file} no longer compiles")
+        return overlay
+
+    def separation(self, id: str) -> Path:
+        """The overlay the separation searched: the edited chain and the published proof compiled over it."""
+        base = self.work / "edits" / id
+        overlay = base / "proof-overlay"
+        if overlay.is_dir():
+            return overlay
+        shutil.copytree(self.definitions(id), overlay)
+        proved = self._proof().check(self.edits[id], base / "src", overlay, base)
+        if proved != "yes":
+            raise _EditNotRebuilt(f"edit {id}: the published proof no longer compiles: {proved}")
+        return overlay
+
+
 def replay(out: Path, jobs: int) -> audit_replay.ReplayOutcome:
     """Refuse changed project builds, then replay the planted and separation witnesses."""
     return audit_replay.replay(out, jobs, witnesses=_replay_witnesses, search=_planted_record(out.resolve()).search)
@@ -445,6 +525,37 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
     ref = refs.get(binding.key())
     if ref is None or len(refs) != 1:
         return fail(f"{audit_project.REFERENCES_FILE} does not hold exactly the binding's reference")
+    try:
+        edits = _saved_edits(out, cfg.planted)
+    except (OSError, ValueError, manifest.Bad) as exc:
+        return fail(f"the saved recipe does not read: {exc}")
+    if (tuple(e.id for e in edits) != stored.edit_ids
+            or {e.id: (e.source, e.prog) for e in edits} != origin.programs):
+        return fail("the saved recipe does not give the planned edits")
+    recipe = edit_rows.recipe(out / _RECIPE / cfg.planted.sample.name)
+    if (recipe.solution_module, recipe.solution_declaration) != (binding.solution_module, binding.theorem):
+        return fail(f"the saved recipe is of {recipe.solution_module}:{recipe.solution_declaration}, not of "
+                    f"{binding.solution_module}:{binding.theorem}")
+    with tempfile.TemporaryDirectory(prefix="refuto-replay-overlays-", dir=out) as tmp:
+        overlays = _Overlays(project=project, lean=lean, recipe=recipe, edits={e.id: e for e in edits},
+                             options=cfg.planted.lean_options, jobs=jobs, work=Path(tmp))
+        try:
+            return _replay_inputs(out, project, lean, jobs, audit, stored, ref, overlays, failures)
+        except _EditNotRebuilt as exc:
+            return fail(str(exc))
+
+
+def _replay_inputs(out: Path, project: Project, lean: Lean, jobs: int, audit: PlantedAuditRecord,
+                   stored: _ProjectPlan, ref: bindings.Reference, overlays: _Overlays,
+                   failures: list[audit_replay.ReplayFailure]) -> list[audit_replay.ReplayFailure]:
+    """Replay the definitions and separation runs of a planted audit whose plan and binding match, adding to
+    `failures`. Lean reads the edits from `overlays`, never from the run."""
+    [origin] = audit.bindings
+    binding, sample, cfg = origin.binding, origin.sample, stored.config
+
+    def fail(reason: str, step: str | None = None) -> list[audit_replay.ReplayFailure]:
+        """The failures so far and this one, to return when a mismatch stops the replay."""
+        return [*failures, audit_replay.ReplayFailure(subject=sample, step=step, reason=reason)]
     paths = {
         "planted": Path("definitions") / origin.sample,
         "separation": Path("statement/separate") / origin.sample / "separation.json"}
@@ -493,7 +604,8 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
                             f"edit {row.id}: {report.PLANTED_AUDIT_FILE} records mechanical witnesses "
                             f"{sorted(expected_witnesses)} in an agent-mode audit")))
                     failures += _replay_edit_arms(out, audit.agents[row.id], cfg, Path(item.path), row, ts,
-                                                  project, lean, binding.solution_module, sample)
+                                                  project, lean, binding.solution_module, sample,
+                                                  overlays.definitions(row.id))
                     continue
                 fuzz = audit_project._inside(out, base / "fuzz")
                 if row.status == "search-incomplete":
@@ -521,8 +633,12 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
                 if claims != set(row.refuted()):
                     return fail(f"edit {row.id}: the witnesses refute {sorted(claims)}, but the row records "
                                 f"{sorted(row.refuted())}", step)
+                if not witnesses and not any((fuzz / "findings").glob("*.lean")):
+                    overlay = overlays.empty()  # nothing is checked in Lean
+                else:
+                    overlay = overlays.definitions(row.id)
                 failures += audit_replay.replay_failures(sample, step, audit_replay.recheck_search(
-                    out, fuzz, lean, jobs, ts, config=config, overlay=base / "overlay",
+                    out, fuzz, lean, jobs, ts, config=config, overlay=overlay,
                     expected=witnesses), edit=row.id)
             continue
         step = "statement/separate"
@@ -544,6 +660,8 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
         if tuple(row.id for row in separated.records) != planned:
             return fail(f"the separation records edits {[row.id for row in separated.records]}, not "
                         f"{list(planned)}", step)
+        if any(row.sed != overlays.edits[row.id].prog for row in separated.records):
+            return fail("the separation records edit programs other than the saved recipe's", step)
         ts.imports = stored.separation_imports
         records = separated.records
         if cfg.audit.search == "agent":
@@ -553,25 +671,25 @@ def _replay_witnesses(out: Path, project: Project, lean: Lean, jobs: int,
                 for record in worked_on:
                     failures += audit_replay._replay_survivor_arms(
                         out, location.parent, sample, Path(step), separated, record, ts, project, lean, cfg,
-                        Path(work))
+                        Path(work), rebuilt=overlays.separation(record.id))
             records = [record for record in records if record not in worked_on]
         elif any(record.agents for record in records):
             return fail("the separation records agent arms outside an agent-mode audit", step)
         failures += _replay_separation(out, location.parent, lean, jobs, ts, binding.theorem,
-                                       stored.config.search, records, sample, step,
+                                       stored.config.search, records, sample, step, overlays,
                                        statement_separate.gated_out(separated))
     return failures
 
 
 def _replay_edit_arms(out: Path, arms: Sequence[report.AgentArm], cfg: AuditConfig, run: Path,
                       row: planted_runs.PlantedRow, ts: targets.TargetSet, project: Project, lean: Lean,
-                      solution_module: str, sample: str) -> list[audit_replay.ReplayFailure]:
+                      solution_module: str, sample: str, overlay: Path) -> list[audit_replay.ReplayFailure]:
     """Why the agent arms recorded on one searchable edit of the agent-mode definitions run `run` (relative to
     `out`) of `sample` do not replay.
 
-    Every configured arm, in order, must have worked the edit and pass `audit_replay.check_arm` against the
-    edit's search overlay and the forbidden solution module; the row is `detected` exactly when some arm
-    certified a claim, records the claims they certified, and is `search-incomplete` when the arms did not work
+    Every configured arm, in order, must have worked the edit and pass `audit_replay.check_arm` against
+    `overlay`, the edit's definitions compiled again, and the forbidden solution module; the row is `detected`
+    exactly when some arm certified a claim, records the claims they certified, and is `search-incomplete` when the arms did not work
     the goals (`arms_worked`). The prove arms must have worked the other claims (`audit_replay.replay_claim_proofs`)."""
     step_dir = run / "edits" / row.id
 
@@ -591,24 +709,25 @@ def _replay_edit_arms(out: Path, arms: Sequence[report.AgentArm], cfg: AuditConf
         return failure(f"edit {row.id}: {row.status} refuting {sorted(row.refuted())}, but the arms certified "
                        f"{sorted(certified)}")
     failures: list[audit_replay.ReplayFailure] = []
+    recorded = audit_project._inside(out, step_dir / "overlay")
     with tempfile.TemporaryDirectory(prefix="refuto-replay-arms-", dir=out) as work:
         for agent, arm in zip(cfg.agents, arms, strict=True):
             reason = audit_replay.check_arm(
                 out, out, step_dir, agent, arm, ts, project, Path(work),
-                overlay=audit_project._inside(out, step_dir / "overlay"), forbidden_modules=(solution_module,))
+                overlay=overlay, recorded_overlay=recorded, forbidden_modules=(solution_module,))
             if reason is not None:
                 failures += failure(reason, step_dir / f"agent-{arm.name}")
         failures += audit_replay.replay_claim_proofs(
             out, out, sample, step_dir, arms, proving, ts, cfg, project, lean, Path(work),
-            overlay=audit_project._inside(out, step_dir / "overlay"), forbidden_modules=(solution_module,))
+            overlay=overlay, recorded_overlay=recorded, forbidden_modules=(solution_module,))
     return failures
 
 
 def _replay_separation(out: Path, run: Path, lean: Lean, jobs: int, ts: targets.TargetSet, theorem: str,
                        settings: SearchTable, rows: list[statement_separate.EditRecord], sample: str, step: str,
-                       gated_out: frozenset[str] = frozenset()) -> list[audit_replay.ReplayFailure]:
+                       overlays: _Overlays, gated_out: frozenset[str] = frozenset()) -> list[audit_replay.ReplayFailure]:
     """Why the mechanical searches of the separation rows `rows` do not replay. Every edit after the identity row
-    searched the rebuilt targets without the `gated_out` ones (statement_separate.gated_out)."""
+    searched the rebuilt targets, read at the edit compiled again (`overlays`), without the `gated_out` ones (statement_separate.gated_out)."""
     failures: list[audit_replay.ReplayFailure] = []
 
     def failure(edit: str, reason: str) -> audit_replay.ReplayFailure:
@@ -631,9 +750,7 @@ def _replay_separation(out: Path, run: Path, lean: Lean, jobs: int, ts: targets.
             if (fuzz / "summary.json").exists():
                 failures.append(failure(row.id, "records no search summary, but its search left one"))
             continue
-        overlay = audit_project._inside(out, base / "overlay")
-        if not overlay.is_dir():
-            return fail(row.id, "its overlay is missing")
+        overlay = overlays.separation(row.id)
         selected = replace(ts, targets=ts.targets.copy(), blocks=ts.blocks.copy())
         try:
             with tempfile.TemporaryDirectory(prefix="refuto-replay-shape-", dir=out) as work:

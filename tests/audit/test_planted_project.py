@@ -183,7 +183,7 @@ def test_project_planted_search_without_lean_verdict_is_incomplete(
         chain=("Fixture.lean",), files=(), sources={}, prepare=lambda _: None, check=lambda *_: "yes"))
     monkeypatch.setattr(loop, "signatures", signatures)
     monkeypatch.setattr(loop, "run", search)
-    monkeypatch.setattr(loop, "recheck", lambda *_: None)
+    monkeypatch.setattr(loop, "recheck", lambda *_, **__: None)
     monkeypatch.setattr(loop, "confirmed_findings", lambda *_: [])
     recipe = planted_project.edit_rows.recipe(cfg.planted.sample)
     out = tmp_path / "run"

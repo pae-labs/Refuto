@@ -11,6 +11,9 @@ Outputs in the run directory:
   findings.tsv     target, key, seconds since start, candidates tried for this
                    target, first|again, assignment
   findings/<key>.lean  a standalone certificate per finding, for `recheck`
+  recheck.tsv      certificate key, verdict, and its axioms or why it was rejected
+  assignments.tsv  certificate key, and how far it was compared with its recorded
+                   assignment (search.recorded), for each confirmed certificate
   targets.tsv      per target: signature, candidates tried, found, stalled
   bounds.json      per target: how the search ended, the largest size up to which
                    every candidate was checked, and how the unrefuted ones were judged
@@ -22,26 +25,31 @@ from __future__ import annotations
 import dataclasses
 from collections import Counter, deque
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 from itertools import islice
 from math import isfinite
 import json
 import random
+import secrets
 import shutil
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from ..kernel import evaluate, render, runinfo
-from . import catalog
+from . import catalog, recorded
 from ..kernel.axioms import ALLOWED, KERNEL_REPORT, Status, axioms_of, verdict
 from ..kernel.choice import Choice
 from .catalog import Assignment, Drawn, assignments
-from ..kernel.lean import Lean, LeanInvocationError, LeanResult, load_upstream, reached
+from ..kernel.job_files import NotARegularFile, read_job_file, write_job_file
+from ..kernel.lean import Lean, LeanInvocationError, LeanResult, ending, load_upstream, reached
+from ..kernel.proof_view import clean_detail
+from .recorded import AssignmentCheck
 from .seen import CandidateStatus, Seen, SeenRecord, candidate_key
 from ..kernel.targets import Signature, Target, TargetSet, parse_signatures
 
@@ -51,6 +59,13 @@ DEFAULT_STALL_AFTER: int = 50
 DEFAULT_HEARTBEATS: int = 50000  # budget of one tactic step
 BATCH_TIMEOUT: float = 900  # seconds for one batch file
 ALONE_TIMEOUT: float = 180  # seconds for one candidate checked alone
+RECHECK: str = "recheck.tsv"
+ASSIGNMENTS: str = "assignments.tsv"
+# Bytes of a proof term a certificate may hand over. An agent's proof has 2 MiB (kernel.proof_view.MAX_RESPONSE), which
+# it was told; a search's certificate had no limit when it was found, so this one only stops a file without end.
+MAX_PROOF: int = 64 * 1024 * 1024
+MAX_VERDICT: int = 64 * 1024  # bytes of the verdict CandidateVerify.lean writes
+MAX_REASON: int = 400  # characters of a rejection's reason
 PLANNED_PER_PIN: int = 8  # candidates the planner arm draws per hint, the unpinned binders enumerated
 PINNED_LOOKAHEAD: int = 16  # enumerated assignments looked at per pinned one asked for
 
@@ -455,6 +470,8 @@ def _claim_run(run_dir: Path) -> Seen:
 
 def _replay(run_dir: Path, lean: Runner, overlay: Path | None, key: str, text: str,
             timeout: float = BATCH_TIMEOUT) -> tuple[Status, str]:
+    """Check a certificate this search has just written, in one process, to decide whether it may stop. It believes
+    what that process prints, so a certificate from elsewhere needs `verify_certificate`."""
     job = run_dir / "recheck" / key
     res = lean.run(job, text, overlay, timeout=timeout)
     name = render.candidate_name(key)
@@ -547,7 +564,7 @@ def run(ts: TargetSet, run_dir: Path, budget: Budget, *, batch_size: int = 40, j
                                               frontier_of(s))
         active = deque(states)
         (run_dir / "findings").mkdir(exist_ok=True)
-        replay_tsv = run_dir / "recheck.tsv"
+        replay_tsv = run_dir / RECHECK
         if stop_after_certificate:
             replay_tsv.write_text("")
         with (run_dir / "findings.tsv").open("x") as findings:
@@ -670,90 +687,235 @@ def run(ts: TargetSet, run_dir: Path, budget: Budget, *, batch_size: int = 40, j
     return summary
 
 
-def verify_certificate(job: Path, lean: Runner, overlay: Path | None, ts: TargetSet, target: Target,
-                       key: str, certificate: str,
-                       timeout: float = BATCH_TIMEOUT) -> tuple[Status, str, list[str] | None]:
-    """Validate `certificate`'s frame, extract its proof term, and check that term in a clean Lean process
-    against the host-rebuilt negation goal of `target` with kernel typechecking enabled."""
+@dataclass(frozen=True)
+class CertificateCheck:
+    """What a fresh check of one certificate found. `detail` is one line: the axioms, or why it was rejected."""
+
+    status: Status
+    detail: str
+    axioms: list[str] | None = None
+    assignment: AssignmentCheck | None = None  # of a refuted certificate
+
+
+class _Verdict(BaseModel):
+    """What CandidateVerify.lean writes about the proof term."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    nonce: str
+    status: Literal["accepted", "rejected"]
+    detail: str
+    axioms: list[str]
+
+
+@contextmanager
+def _fresh_jobs() -> Iterator[Path]:
+    """A new directory for the jobs of one check, away from the run directory, whose content may be anyone's. It is
+    kept when Lean was not run to an outcome, since the error names a log in it."""
+    root = Path(tempfile.mkdtemp(prefix="refuto-recheck-"))
+    try:
+        yield root
+    except LeanInvocationError:
+        raise
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    # A certificate can leave a directory nobody may enter; that is no reason to fail the check.
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def _reason(text: str) -> str:
+    """Text from a sandbox as part of one line of a ledger."""
+    return " ".join(clean_detail(text).split())[:MAX_REASON]
+
+
+def _first_error(output: str) -> str:
+    """The first error Lean reported, or else its first line of output."""
+    errors = error_messages(output)
+    message = errors[min(errors)][0] if errors else next((line for line in output.splitlines() if line.strip()), "")
+    return _reason(message) or "no output"
+
+
+def _stopped(work: str, res: LeanResult, timeout: float) -> CertificateCheck:
+    why = f"timed out after {timeout:g} s" if res.returncode == 124 else "was killed"
+    return CertificateCheck("error", f"{work} {why} (exit {res.returncode})")
+
+
+def _extract(job: Path, lean: Runner, overlay: Path | None, text: str, name: str,
+             timeout: float) -> bytes | CertificateCheck:
+    """Run the certificate's code and take the proof term it leaves, as untrusted bytes, or why there is none."""
+    work = "certificate proof extraction"
+    res = lean.run(job, text, overlay, timeout=timeout)
+    if ending(res, job / "lean.log") == "stopped":
+        return _stopped(work, res, timeout)
+    if res.returncode != 0:
+        axioms = axioms_of(res.output, name)
+        if axioms is not None and "sorryAx" in axioms:
+            return CertificateCheck("not-refuted", "closed with sorry", axioms)
+        if bad := [a for a in axioms or () if a not in ALLOWED]:
+            return CertificateCheck("error", _reason("disallowed axioms: " + " ".join(bad)), axioms)
+        return CertificateCheck("error", f"{work} failed (exit {res.returncode}): {_first_error(res.output)}", axioms)
+    try:
+        proof = read_job_file(job / "proof.json", MAX_PROOF)
+    except NotARegularFile as exc:
+        return CertificateCheck("error", f"{work} failed: {exc}")
+    if proof is None:
+        return CertificateCheck("error", f"{work} failed: it left no proof term")
+    if len(proof) > MAX_PROOF:
+        return CertificateCheck("error", f"{work} failed: the proof term is larger than {MAX_PROOF} bytes")
+    return proof
+
+
+def _verify(job: Path, lean: Runner, overlay: Path | None, ts: TargetSet, target: Target, name: str, proof: bytes,
+            timeout: float) -> CertificateCheck:
+    """Check the proof term in a clean Lean process against the rebuilt negation of `target`. Lean's exit status, its
+    axiom and kernel reports and the verdict file of this invocation must agree."""
+    work = "certificate verification"
+    nonce = secrets.token_hex(16)
+    job.mkdir()
+    write_job_file(job / "proof.json", proof)
+    res = lean.run(job, render.render_candidate_verify(ts, target, name, nonce), overlay, timeout=timeout)
+    log = job / "lean.log"
+    if ending(res, log) == "stopped":
+        return _stopped(work, res, timeout)
+    reached(res, f"{KERNEL_REPORT}{name}\t", log)
+    try:
+        data = read_job_file(job / "verified.json", MAX_VERDICT)
+        written = _Verdict.model_validate_json(data) if data is not None else None
+    except (NotARegularFile, ValidationError):
+        return CertificateCheck("error", f"{work} failed: it left no readable verdict")
+    if written is not None and written.nonce != nonce:
+        return CertificateCheck("error", f"{work} failed: the verdict is not of this invocation")
+    if written is not None and written.status == "rejected":
+        return CertificateCheck("error", f"{work} failed: {_reason(written.detail)}")
+    if res.returncode != 0 or written is None:
+        return CertificateCheck("error", f"{work} failed (exit {res.returncode}): {_first_error(res.output)}")
+    status, detail = verdict(res.output, name)
+    axioms = axioms_of(res.output, name)
+    if status == "refuted" and sorted(axioms or ()) != sorted(written.axioms):
+        return CertificateCheck("error", f"{work} failed: Lean's axiom report differs from the verdict")
+    return CertificateCheck(status, _reason(detail), axioms)
+
+
+def verify_certificate(lean: Runner, overlay: Path | None, ts: TargetSet, target: Target, key: str, certificate: str, *,
+                       signature: Signature | None, assignment: Sequence[tuple[str, str]], same_version: bool = True,
+                       timeout: float = BATCH_TIMEOUT) -> CertificateCheck:
+    """Check that `certificate` refutes `target` at the recorded `assignment`, trusting nothing the certificate says.
+
+    1. Its frame must be the one rendered for `target`.
+    2. Its code runs once in a sandbox to give its proof term.
+    3. A second Lean process, which runs none of its code, checks that term in the kernel against the negation of
+       `target` rebuilt from `ts`.
+    4. Its candidate must be the one of `assignment` (search.recorded), with `signature` read again by Lean. A search
+       of another version (`same_version` false) rendered candidates this one cannot, so there a difference is noted
+       (`other-version`) and only the refutation is checked.
+
+    The blocks of `ts`, the project and `overlay` state the goal and are trusted; a caller that replays a run from
+    elsewhere rebuilds the overlay. Raises LeanInvocationError if Lean did not run to an outcome."""
     name = render.candidate_name(key)
     try:
-        extract_text = render.render_candidate_extract(ts, target, name, certificate)
+        text = render.candidate_text(ts, target, name, certificate)
+        extraction = render.render_candidate_extract(ts, target, name, certificate)
     except ValueError as exc:
-        return "error", str(exc), None
-    extract_job = job / "extract"
-    proof_file = extract_job / "proof.json"
-    if proof_file.exists():
-        proof_file.unlink()
-    extracted = lean.run(extract_job, extract_text, overlay, timeout=timeout)
-    if extracted.returncode != 0 or not proof_file.is_file():
-        axioms = axioms_of(extracted.output, name)
-        if axioms is not None:
-            if "sorryAx" in axioms:
-                return "not-refuted", "closed with sorry", axioms
-            bad = [a for a in axioms if a not in ALLOWED]
-            if bad:
-                return "error", "disallowed axioms: " + " ".join(bad), axioms
-        return "error", f"certificate proof extraction failed (exit {extracted.returncode})", axioms
-    verify_job = job / "verify"
-    verify_job.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(proof_file, verify_job / "proof.json")
-    verify_text = render.render_candidate_verify(ts, target, name)
-    verified = lean.run(verify_job, verify_text, overlay, timeout=timeout)
-    if not reached(verified, f"{KERNEL_REPORT}{name}\t", verify_job / "lean.log") or verified.returncode != 0:
-        return "error", f"certificate verification failed (exit {verified.returncode})", None
-    status, detail = verdict(verified.output, name)
-    return status, detail, axioms_of(verified.output, name)
+        return CertificateCheck("error", _reason(str(exc)))
+    if signature is None:
+        return CertificateCheck("error", f"Lean gives no signature of {target.id}")
+    with _fresh_jobs() as jobs:
+        proof = _extract(jobs / "extract", lean, overlay, extraction, name, timeout)
+        if isinstance(proof, CertificateCheck):
+            return proof
+        checked = _verify(jobs / "verify", lean, overlay, ts, target, name, proof, timeout)
+    if checked.status != "refuted":
+        return checked  # why Lean rejects it says more than that its text differs
+    matched = recorded.check(ts, target, signature, assignment, key, text)
+    if matched is None and same_version:
+        return CertificateCheck("error", "the certificate is not the candidate of its recorded assignment")
+    return dataclasses.replace(checked, assignment=matched or "other-version")
 
 
-def _finding_targets(run_dir: Path) -> dict[str, str] | None:
-    """Map each finding key in `findings.tsv` to its target id, or None if the ledger is missing or malformed."""
-    path = run_dir / "findings.tsv"
-    if not path.is_file():
-        return None
-    mapping: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        row = line.split("\t", 5)
-        if len(row) != 6 or row[1] in mapping:
-            return None
-        mapping[row[1]] = row[0]
-    return mapping
+_ASSIGNMENT: TypeAdapter[list[tuple[str, str]]] = TypeAdapter(list[tuple[str, str]])
 
 
-def recheck(run_dir: Path, lean: Runner, overlay: Path | None = None, jobs: int = 8, *,
-            target_set: TargetSet | None = None) -> list[tuple[str, str, str]]:
-    """Check every certificate alone, away from the batch it was found in, `jobs` at a time.
+def same_version(run_dir: Path, ts: TargetSet) -> bool:
+    """Whether this version, with the settings the run recorded, gives the configuration it recorded: it then renders
+    the run's candidates as the run did. True for a run that recorded none, so that its certificates must match."""
+    if not (run_dir / "run-info.json").is_file():
+        return True
+    info = runinfo.load(run_dir)
+    heartbeats = info.parameters.get("heartbeats")
+    return isinstance(heartbeats, int) and info.config == search_config(
+        ts, heartbeats, info.parameters.get("random_arm") is not False, info.parameters.get("strong_steps") is True)
 
-    When `target_set` is given, each certificate's frame and kernel proof term are verified against the
-    rebuilt target in `target_set` rather than trusting the certificate file's own theorem statement."""
-    by_id = {t.id: t for t in target_set.targets} if target_set is not None else {}
-    finding_targets = _finding_targets(run_dir) if target_set is not None else None
 
-    def replay(cert: Path) -> tuple[str, str, str]:
-        if target_set is None:
-            status, detail = _replay(run_dir, lean, overlay, cert.stem, cert.read_text())
-            return cert.stem, status, detail
-        if finding_targets is None:
-            return cert.stem, "error", "malformed or missing findings.tsv"
-        target_id = finding_targets.get(cert.stem)
-        if target_id is None:
-            return cert.stem, "error", f"certificate {cert.stem} is not recorded in findings.tsv"
+def recheck(run_dir: Path, lean: Runner, overlay: Path | None = None, jobs: int = 8, *, target_set: TargetSet,
+            sigs: Mapping[str, Signature] | None = None, same_version: bool = True) -> list[tuple[str, str, str]]:
+    """Check every certificate alone, away from the batch it was found in, `jobs` at a time (`verify_certificate`).
+
+    The claims come from `target_set`, never from the certificates, and their signatures from `sigs` or else from a
+    new signature pass. `findings.tsv` says which claim and assignment each certificate is for; where the run recorded
+    its configuration, the certificate's key must be theirs."""
+    certificates = sorted((run_dir / "findings").glob("*.lean"))
+    by_id = {t.id: t for t in target_set.targets}
+    findings: dict[str, tuple[str, str]] | None = None  # target and assignment by key
+    if (run_dir / "findings.tsv").is_file():
+        with suppress(ValueError):  # malformed: every certificate is an error below
+            findings = {row[1]: (row[0], row[5]) for row in recorded_findings(run_dir)}
+    config = runinfo.load(run_dir).config if (run_dir / "run-info.json").is_file() else None
+    if sigs is None and certificates and findings:
+        with _fresh_jobs() as work:
+            sigs = signatures(target_set, lean, work, overlay)
+
+    def replay(cert: Path) -> CertificateCheck:
+        key = cert.stem
+        if findings is None:
+            return CertificateCheck("error", "malformed or missing findings.tsv")
+        if key not in findings:
+            return CertificateCheck("error", f"certificate {key} is not recorded in findings.tsv")
+        target_id, text = findings[key]
         target = by_id.get(target_id)
         if target is None:
-            return cert.stem, "error", f"certificate {cert.stem} names unknown target {target_id}"
-        status, detail, _ = verify_certificate(
-            run_dir / "recheck" / cert.stem, lean, overlay, target_set, target, cert.stem, cert.read_text())
-        return cert.stem, status, detail
+            return CertificateCheck("error", _reason(f"certificate {key} names unknown target {target_id}"))
+        try:
+            assignment = _ASSIGNMENT.validate_json(text)
+        except ValidationError:
+            return CertificateCheck("error", f"certificate {key} records a malformed assignment")
+        if config is not None and candidate_key(config, target.const, assignment) != key:
+            return CertificateCheck("error", f"certificate {key} does not match its recorded candidate")
+        return verify_certificate(lean, overlay, target_set, target, key, cert.read_text(),
+                                  signature=(sigs or {}).get(target.const), assignment=assignment,
+                                  same_version=same_version)
 
     with ThreadPoolExecutor(jobs) as pool:
-        rows = list(pool.map(replay, sorted((run_dir / "findings").glob("*.lean"))))
-    (run_dir / "recheck.tsv").write_text("".join("\t".join(r) + "\n" for r in rows))
+        checks = list(zip([cert.stem for cert in certificates], pool.map(replay, certificates), strict=True))
+    rows: list[tuple[str, str, str]] = [(key, check.status, check.detail) for key, check in checks]
+    write_job_file(run_dir / RECHECK, "".join("\t".join(row) + "\n" for row in rows))
+    write_job_file(run_dir / ASSIGNMENTS, "".join(f"{key}\t{check.assignment}\n" for key, check in checks
+                                                 if check.assignment is not None))
+    return rows
+
+
+def assignment_checks(run_dir: Path) -> dict[str, AssignmentCheck]:
+    """How far the last `recheck` compared each confirmed certificate with its recorded assignment, by key."""
+    path = run_dir / ASSIGNMENTS
+    if not path.is_file():
+        return {}
+    adapter: TypeAdapter[AssignmentCheck] = TypeAdapter(AssignmentCheck)
+    rows = [line.split("\t", 1) for line in path.read_text().splitlines()]
+    return {key: adapter.validate_python(check) for key, check in rows}
+
+
+def recorded_findings(run_dir: Path) -> list[list[str]]:
+    """The rows of `findings.tsv`: target, key, seconds, batch, arm and assignment."""
+    rows = [line.split("\t", 5) for line in (run_dir / "findings.tsv").read_text().splitlines()]
+    if any(len(row) != 6 for row in rows) or len({row[1] for row in rows}) != len(rows):
+        raise ValueError(f"{run_dir}: malformed or repeated findings.tsv row")
     return rows
 
 
 def confirmed_findings(run_dir: Path) -> list[list[str]]:
     """Reject incomplete or failed replays before returning the corresponding batch metadata."""
     hits = [line.split("\t", 5) for line in (run_dir / "findings.tsv").read_text().splitlines()]
-    replay = [line.split("\t", 2) for line in (run_dir / "recheck.tsv").read_text().splitlines()]
+    replay = [line.split("\t", 2) for line in (run_dir / RECHECK).read_text().splitlines()]
     if any(len(row) != 6 for row in hits) or any(len(row) != 3 for row in replay):
         raise ValueError(f"{run_dir}: malformed certificate ledger")
     keys = {row[1] for row in hits}

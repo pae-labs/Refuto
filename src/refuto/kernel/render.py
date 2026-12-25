@@ -391,7 +391,11 @@ def candidate_text(ts: TargetSet, target: Target, name: str, certificate: str) -
 
 
 def render_candidate_extract(ts: TargetSet, target: Target, name: str, certificate: str) -> str:
-    """Extract the kernel proof term of `certificate` into `/job/proof.json` after validating its frame."""
+    """Extract the kernel proof term of `certificate` into `/job/proof.json` after validating its frame.
+
+    The certificate's code runs in this process, so neither the capture block nor the check for its closing
+    delimiter protects anything: they keep the framing well formed. What the process leaves is untrusted, and
+    `render_candidate_verify` decides."""
     body = candidate_text(ts, target, name, certificate)
     if "#refuto_replay_end" in body:
         raise ValueError(f"{name}: certificate body contains reserved replay delimiter")
@@ -400,11 +404,15 @@ def render_candidate_extract(ts: TargetSet, target: Target, name: str, certifica
             f"#refuto_replay_capture {name}\n{body}\n#refuto_replay_end\n")
 
 
-def render_candidate_verify(ts: TargetSet, target: Target, name: str) -> str:
-    """Verify `/job/proof.json` in a clean Lean process against the host-rebuilt negation of `target`."""
+def render_candidate_verify(ts: TargetSet, target: Target, name: str, nonce: str) -> str:
+    """Verify `/job/proof.json` in a clean Lean process against the host-rebuilt negation of `target`, and write the
+    verdict to `/job/verified.json` with `nonce`, a random hexadecimal text of this invocation.
+
+    No code of the certificate runs here. The reference blocks of `ts` and the imported project do: they state the
+    goal, so they are trusted."""
     head = _head(ts, list(target.blocks))
     return (f"{head}\nset_option Elab.async false\n{_expr_helper(head)}{CANDIDATE_VERIFY.read_text()}\n"
-            f"#refuto_replay_verify {name} {target.source}\n#print axioms {name}\n" + kernel_query([name]))
+            f"#refuto_replay_verify {name} {target.source} \"{nonce}\"\n#print axioms {name}\n" + kernel_query([name]))
 
 
 _PROOF = ("set_option maxHeartbeats {total} in\n{opens}"

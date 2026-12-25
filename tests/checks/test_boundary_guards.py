@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXTURES, STAGE0_ELAN, lake_build
+from conftest import FIXTURES, STAGE0_ELAN, lake_build, recheck_published
 from refuto.checks import boundary_guards, guard_generators, published_guards, statement_separate
-from refuto.kernel.lean import Lean, LocalLean
+from refuto.kernel.lean import LocalLean
 from refuto.kernel.project import open_project
 from refuto.release import bindings, published
 from refuto.release.edits import Boundary, Guard, GuardChoice
@@ -168,8 +168,7 @@ def test_boundary_edits_compile_search_and_replay(tmp_path: Path) -> None:
     assert any(claim == "Reference/pair.reading" for claim, _ in found["Fixture.pair", "cardinality", "minus-one"])
     for rid, record in records.items():
         if record.separations and record.guard is not None and record.guard.boundary is not None:
-            edit_dir = out / "edits" / rid
-            rows = loop.recheck(edit_dir / "fuzz", Lean(up, out / "replay-cache"), edit_dir / "overlay", 1)
+            rows = recheck_published(ref, release, up, out, rid)
             assert {r[1] for r in rows} == {"refuted"}, rid
     print("attempts:", sorted(a.id for a in screened.attempts))
     print("statuses:", sorted((r.id, r.status, len(r.separations)) for r in result.records))
