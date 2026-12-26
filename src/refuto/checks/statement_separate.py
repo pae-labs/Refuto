@@ -555,7 +555,7 @@ def _search(ts: targets.TargetSet, lean: Lean, overlay: Path, out: Path, declara
     legacy_recipe = readings is None and isinstance(lean.up, Upstream)
     if legacy_recipe and summary.checked == summary.errors:
         raise ValueError(f"{fuzz_dir}: every candidate was an error; no usable search")
-    loop.recheck(fuzz_dir, lean, overlay, jobs)
+    loop.recheck(fuzz_dir, lean, overlay, jobs, target_set=ts, sigs=sigs)
 
     def used(claim: str, assignment: str) -> bool | None:
         if guard is None or guard.key() is None:

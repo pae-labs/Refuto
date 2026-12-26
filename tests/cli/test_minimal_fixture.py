@@ -32,7 +32,10 @@ from refuto import api, cli
 from refuto.audit import claims, export, project
 from refuto.audit import replay as audit_replay
 from refuto.checks import published_guards, statement_separate, subjects
+from refuto.kernel.lean import Lean
+from refuto.kernel.project import open_project
 from refuto.release import edits
+from refuto.search import loop
 
 EDIT: str = "admissible-reject-1"
 MAIN: str = "Minimal.Solution:Minimal.main"
@@ -477,6 +480,142 @@ def _with_axiom(text: str) -> str:
     assert option and by and report, text
     return (f"{head}\naxiom refuto_fixture_cheat : False\n{option}{signature} := refuto_fixture_cheat.elim"
             f"{report}{tail}")
+
+
+def _with_trivial_statement(text: str) -> str:
+    """Keep the exact frame (imports, reference block, `#print axioms`, kernel query) and replace only the
+    candidate theorem's statement and proof with `True := trivial`."""
+    head, marker, rest = text.rpartition("\nset_option maxHeartbeats")
+    decl_line, _, after_decl = rest.partition("\n")
+    assert marker and decl_line, text
+    thm_line, _, after_thm = after_decl.partition("\n")
+    thm_head, colon, _ = thm_line.partition(" : ")
+    assert colon and thm_head.startswith("theorem "), text
+    _, report, tail = after_thm.partition("\n\n#print axioms")
+    assert report, text
+    return f"{head}{marker}{decl_line}\n{thm_head} : True := trivial{report}{tail}"
+
+
+def _with_spoofed_exit(text: str) -> str:
+    """Keep the exact frame, but replace the candidate by code that prints a passing report and ends Lean with
+    status 0. Lean keeps what `IO.println` prints until the command ends, so a child process writes the report."""
+    head, marker, rest = text.rpartition("\nset_option maxHeartbeats")
+    _, _, after_decl = rest.partition("\n")
+    thm_line, _, after_thm = after_decl.partition("\n")
+    thm_head, colon, _ = thm_line.partition(" : ")
+    assert marker and colon and thm_head.startswith("theorem "), text
+    name = thm_head.removeprefix("theorem ").strip()
+    _, report, tail = after_thm.partition("\n\n#print axioms")
+    assert report, text
+    forged = json.dumps(f"'{name}' does not depend on any axioms\nrefuto.kernel\t{name}\ttrue\n")
+    spoof = (
+        "open Lean Elab Command in\n"
+        "run_cmd do\n"
+        f'  let child ← IO.Process.spawn {{ cmd := "printf", args := #["%s", {forged}] }}\n'
+        "  let _ ← child.wait\n"
+        "  (IO.Process.exit 0 : IO Unit)"
+    )
+    return f"{head}\n{spoof}{report}{tail}"
+
+
+@pytest.mark.lean
+@pytest.mark.parametrize(("kind", "tamper"), [
+    ("refutation", "trivial-statement"),
+    ("refutation", "modified-reference"),
+    ("refutation", "spoofed-exit"),
+    ("separation", "trivial-statement"),
+    ("separation", "spoofed-exit"),
+])
+def test_replay_rejects_a_certificate_whose_statement_or_frame_was_tampered(
+        full: tuple[Invoked, api.TestSummary, Path], fixture_dir: Path, tmp_path: Path, kind: str,
+        tamper: str) -> None:
+    """Replay checks every mechanical-search certificate's frame and verifies its proof term in a clean Lean
+    kernel against the independently rebuilt claim, rejecting statement swaps, edited reference blocks, and
+    spoofed-output commands."""
+    out = _copy_run(full, tmp_path)
+    [target_claim, *_] = [c for c in claims.claims(out) if c.kind == kind and c.prover == "search"]
+    certificate = out / target_claim.subject / target_claim.certificate
+    original = certificate.read_text()
+    if tamper == "trivial-statement":
+        certificate.write_text(_with_trivial_statement(original))
+    elif tamper == "modified-reference":
+        updated = original.replace("theorem three_not_even : ¬ Minimal.IsEven 3 := sorry",
+                                   "theorem three_not_even : False := sorry")
+        assert updated != original
+        certificate.write_text(updated)
+    else:
+        spoofed = _with_spoofed_exit(original)
+        certificate.write_text(spoofed)
+        # Lean run on the certificate itself reports a proof: only a check in another process can tell.
+        lean = Lean(open_project(fixture_dir / "minimal", elan=STAGE0_ELAN), tmp_path / "cache")
+        assert loop._replay(tmp_path, lean, None, certificate.stem, spoofed) == ("refuted", "none")
+    outcome = audit_replay.replay(out, jobs=4)
+    assert outcome.status == 1
+    assert outcome.claims is not None
+    [checked] = [row for row in outcome.claims if row.claim == target_claim]
+    assert checked.status == "failed"
+
+
+@pytest.mark.lean
+def test_replay_rejects_a_frozen_separation_certificate_with_a_swapped_statement(
+        guarded: tuple[api.TestSummary, Path], tmp_path: Path) -> None:
+    """Even with the exact frozen-reading frame preserved, replacing a separation certificate's theorem statement
+    with `True := trivial` fails kernel verification against the frozen reading."""
+    out = _copy(guarded[1], tmp_path)
+    [witness, *_] = [c for c in claims.claims(out) if c.kind == "separation" and c.prover == "search"]
+    certificate = out / witness.subject / witness.certificate
+    certificate.write_text(_with_trivial_statement(certificate.read_text()))
+    outcome = audit_replay.replay(out, jobs=4)
+    assert outcome.status == 1
+    [checked] = [row for row in _separations(outcome) if row.claim == witness]
+    assert checked.status == "failed"
+
+
+# A reference for the definitions step, which reads the edited module itself.
+_DEFINITIONS: str = """-- fuzz-upstream: minimal
+import Minimal.Defs
+namespace Refuto.Fuzz.Oracle.Definitions
+theorem one_admissible : Minimal.Admissible 1 := sorry
+end Refuto.Fuzz.Oracle.Definitions
+"""
+
+
+@pytest.mark.lean
+@pytest.mark.parametrize("step", ["definitions", "statement"])
+def test_planted_replay_compiles_the_edits_again(fixture_dir: Path, tmp_path: Path, step: str) -> None:
+    """Planted-audit replay reads each edit from the saved recipe, never from the build output the run left, and
+    rejects a certificate whose theorem statement no longer matches the target claim."""
+    config = tmp_path / "planted.toml"
+    config.write_text(
+        f'[audit]\nsteps = ["{step}"]\ntier = "full"\n\n'
+        '[planted]\nsample = "edits/minimal.toml"\nreference = "Reference.lean"\nselection = "hand"\n'
+    )
+    shutil.copytree(fixture_dir / "edits", tmp_path / "edits")
+    if step == "definitions":
+        (tmp_path / "Reference.lean").write_text(_DEFINITIONS)
+    else:
+        shutil.copyfile(fixture_dir / "Reference.lean", tmp_path / "Reference.lean")
+    out = tmp_path / "planted-out"
+    _main(["audit", str(fixture_dir / "minimal"), "--config", str(config), "--run-dir", str(out),
+           "-t", "30s", "--jobs", "2"], tmp_path)
+    edit_dir = out / {"definitions": "definitions", "statement": "statement/separate"}[step] / "minimal/edits" / EDIT
+    # What is left under `overlay/` is as anyone could have changed it: Lean reads none of it.
+    oleans = sorted((edit_dir / "overlay").rglob("*.olean"))
+    assert oleans
+    for path in oleans:
+        path.write_bytes(b"not what the edit compiles to")
+    replayed = _main(["replay", str(out), "--jobs", "2"], tmp_path)
+    assert replayed.code == 0, replayed.out + replayed.err
+    [cert, *_] = sorted((edit_dir / "fuzz/findings").glob("*.lean"))
+    original = cert.read_text()
+    cert.write_text(_with_trivial_statement(original))
+    replayed = _main(["replay", str(out), "--jobs", "2"], tmp_path)
+    assert replayed.code == 1 and cert.stem in replayed.err
+    cert.write_text(original)
+    [recipe] = (out / "recipe").glob("*.toml")
+    recipe.write_text(recipe.read_text().replace("if n = 1 then", "if n = 2 then"))
+    replayed = _main(["replay", str(out), "--jobs", "2"], tmp_path)
+    assert replayed.code == 1 and "the saved recipe does not give the planned edits" in replayed.err
 
 
 @pytest.mark.lean

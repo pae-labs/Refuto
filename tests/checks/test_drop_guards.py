@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXTURES, STAGE0_ELAN, lake_build
+from conftest import FIXTURES, STAGE0_ELAN, lake_build, recheck_published
 from refuto.checks import drop_guards, guard_generators, published_guards, statement_separate, witness_guards
 from refuto.kernel import targets
 from refuto.kernel.choice import Choice
-from refuto.kernel.lean import Lean, LocalLean
+from refuto.kernel.lean import LocalLean
 from refuto.kernel.project import Project, open_project
 from refuto.kernel.retain import Theory
 from refuto.release import bindings, published
@@ -155,6 +155,14 @@ def test_witnesses_are_the_catalogs_first_writable_objects() -> None:
     assert witness_guards.witnesses("p", structure(field("x", False), inst, field("h", True))) == []
 
 
+def _binding(oracle: Path, claims: tuple[str, ...]) -> tuple[bindings.Reference, published.Declaration]:
+    ref = bindings.Reference(upstream="fixture", solution_module="Fixture.Solution", theorem="Fixture.publishedFact",
+                             oracle=oracle, claims=claims)
+    return ref, published.Declaration(
+        upstream=ref.upstream, solution_module=ref.solution_module, theorem=ref.theorem,
+        challenge_modules=("Fixture.Challenge",), comparator_configs=("comparator.json",))
+
+
 def _separate(tmp_path: Path, claims: tuple[str, ...], theory: Theory, root: Path | None = None,
               predicates: str = PREDICATES, readings: str = READINGS
               ) -> tuple[Path, Project, published_guards.Screening, statement_separate.SeparationReport]:
@@ -175,10 +183,7 @@ def _separate(tmp_path: Path, claims: tuple[str, ...], theory: Theory, root: Pat
     up = open_project(root, "fixture", elan=STAGE0_ELAN)
     oracle = tmp_path / "Reference.lean"
     oracle.write_text(readings)
-    ref = bindings.Reference(upstream="fixture", solution_module="Fixture.Solution", theorem="Fixture.publishedFact",
-                             oracle=oracle, claims=claims)
-    release = published.Declaration(upstream=ref.upstream, solution_module=ref.solution_module, theorem=ref.theorem,
-                                    challenge_modules=("Fixture.Challenge",), comparator_configs=("comparator.json",))
+    ref, release = _binding(oracle, claims)
     out = tmp_path / "separate"
     screened = statement_separate.run_published(ref, up, out, loop.Budget(iterations=60), declaration=release,
                                                 statement_claims=claims, theory=theory)
@@ -188,9 +193,10 @@ def _separate(tmp_path: Path, claims: tuple[str, ...], theory: Theory, root: Pat
     return out, up, screened, result
 
 
-def _replays(out: Path, up: Project, rid: str) -> None:
-    edit_dir = out / "edits" / rid
-    rows = loop.recheck(edit_dir / "fuzz", Lean(up, out / "replay-cache"), edit_dir / "overlay", 1)
+def _replays(out: Path, up: Project, claims: tuple[str, ...], rid: str) -> None:
+    """The certificates of the edit `rid` of the run `_separate` made check again."""
+    ref, release = _binding(out.parent / "Reference.lean", claims)
+    rows = recheck_published(ref, release, up, out, rid)
     assert {r[1] for r in rows} == {"refuted"}, rid
 
 
@@ -242,7 +248,7 @@ def test_drop_and_witness_edits_compile_search_and_replay(tmp_path: Path) -> Non
         if record.separations and record.guard is not None and (
                 record.guard.drop is not None or (record.guard.choice is not None
                                                   and record.guard.choice.domain in witness_guards.SHAPES)):
-            _replays(out, up, rid)
+            _replays(out, up, CLAIMS, rid)
     print("attempts:", sorted(a.id for a in screened.attempts))
     print("statuses:", sorted((r.id, r.status, len(r.separations)) for r in result.records))
 
@@ -259,7 +265,7 @@ def test_a_field_drop_separates_under_the_main_theory(tmp_path: Path) -> None:
     record = next(r for r in result.records if r.id == field.id)
     assert record.status == "survivor", (record.status, record.detail)
     assert any(f.claim == "Reference/big.reading" for f in record.separations)
-    _replays(out, up, field.id)
+    _replays(out, up, ("big",), field.id)
 
 
 @pytest.mark.local_lean
@@ -361,5 +367,5 @@ def test_a_universe_polymorphic_type_variable_is_guarded_on_its_size(tmp_path: P
     record = next(r for r in result.records if r.id == accept.id)
     assert record.status == "survivor", (record.status, record.detail)
     assert any(f.claim == "Reference/poly.reading" for f in record.separations)
-    _replays(out, up, accept.id)
+    _replays(out, up, ("poly",), accept.id)
     print("statuses:", sorted((r.id, r.status, len(r.separations)) for r in result.records))

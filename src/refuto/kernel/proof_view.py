@@ -24,6 +24,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .job_files import NotARegularFile, read_job_file
 from .lean import (LAKE_OUT_OF_DATE, STARTED, LeanInvocationError, LeanResult, Package, artifact_files,
                    default_work, lake_current, module_file, package_environment, run_metadata, sandbox_environment)
 from .resources import CLOSURE, resource, sandbox_command
@@ -544,13 +545,9 @@ class ProofView:
                 detail = line + "\n" + log.read(MAX_DIAGNOSTIC).decode(errors="replace")
             if line != STARTED and status != 124:
                 raise LeanInvocationError(f"proof sandbox did not start Lean ({status}): {clean_detail(detail)}")
-            output = out / "response.json"
             # The worker may control its output directory. Do not follow a symlink or block on a FIFO.
-            payload = None
-            if output.exists() or output.is_symlink():
-                fd = os.open(output, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as f:
-                    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                        raise LeanInvocationError("proof sandbox returned a non-file response")
-                    payload = f.read(MAX_RESPONSE + 1)
+            try:
+                payload = read_job_file(out / "response.json", MAX_RESPONSE)
+            except NotARegularFile as exc:
+                raise LeanInvocationError(f"proof sandbox returned a non-file response: {exc}") from exc
             return LeanResult(clean_detail(detail), status, time.monotonic() - start), payload

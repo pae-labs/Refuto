@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from .. import manifest
 from .compat import adapt, prelude
+from .job_files import write_job_file
 from .resources import CLOSURE, default_work, resource, sandbox_command
 
 if TYPE_CHECKING:
@@ -417,7 +418,7 @@ class Lean:
                                      stdin=subprocess.DEVNULL if isolated else None,
                                      env=sandbox_environment(use_selected_runtime=True) if isolated else None)
         except OSError as exc:
-            log_path.write_text(f"{exc}\n")
+            write_job_file(log_path, f"{exc}\n")
             raise LeanInvocationError(f"could not launch the sandbox: {exc}; see {log_path}") from exc
         timed_out = False
         cancelled = False
@@ -448,7 +449,7 @@ class Lean:
                 with suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
                 raise
-        log_path.write_text(stdout + stderr)
+        write_job_file(log_path, stdout + stderr)  # the command could write to `job`
         first, _, rest = stdout.partition("\n")
         elapsed = time.monotonic() - start
         if cancelled:
@@ -462,7 +463,7 @@ class Lean:
 
     def run(self, job: Path, text: str, overlay: Path | None = None, timeout: float = 900) -> LeanResult:
         job.mkdir(parents=True, exist_ok=True)
-        (job / "Batch.lean").write_text(adapt(text, self.up.toolchain))
+        write_job_file(job / "Batch.lean", adapt(text, self.up.toolchain))
         mounts = [f"ro:{overlay}:/overlay"] if overlay else []
         path = ("/overlay:" if overlay else "") + self.base
         # Lean exits after 100 errors by default, and every candidate that is not refuted logs
@@ -652,14 +653,14 @@ class LocalLean:
         if overlay is not None:
             raise ValueError("a local Lean has no overlay")
         job.mkdir(parents=True, exist_ok=True)
-        (job / "Batch.lean").write_text(text)
+        write_job_file(job / "Batch.lean", text)
         start = time.monotonic()
         try:
             proc = subprocess.run([str(self.executable), "-DmaxErrors=0", "Batch.lean"], cwd=job,
                                   capture_output=True, text=True, timeout=timeout, env=self.env)
         except subprocess.TimeoutExpired as exc:
             out = (exc.stdout or b"").decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            (job / "lean.log").write_text(out)
+            write_job_file(job / "lean.log", out)
             return LeanResult(out, 124, time.monotonic() - start)
-        (job / "lean.log").write_text(proc.stdout + proc.stderr)
+        write_job_file(job / "lean.log", proc.stdout + proc.stderr)
         return LeanResult(proc.stdout + proc.stderr, proc.returncode, time.monotonic() - start)

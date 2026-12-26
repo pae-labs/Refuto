@@ -113,5 +113,5 @@ class Search:
         loop.run(ts, out, self.budget, jobs=self.jobs, batch_size=self.batch_size, seed=self.seed, lean=self.lean,
                  stop_at_first=self.stop_at_first, heartbeats=self.heartbeats, random_arm=self.random_arm,
                  strong_steps=self.strong_steps, info=self.info)
-        loop.recheck(out, self.lean, jobs=self.jobs)
+        loop.recheck(out, self.lean, jobs=self.jobs, target_set=ts)
         return search_attempts(out)

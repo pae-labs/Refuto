@@ -384,8 +384,9 @@ def test_open_search_reports_only_replayed_certificates_or_complete_negative_res
         return loop.Summary(target_set=ts.name, iterations=1, checked=1, rounds=1, errors=0, unfinished=0,
                             seconds=0, targets=1, with_signature=1, found=int(found), stalled=0)
 
-    def replay(run: Path, lean: Lean, *, jobs: int) -> list[tuple[str, str, str]]:
+    def replay(run: Path, lean: Lean, *, jobs: int, target_set: targets.TargetSet) -> list[tuple[str, str, str]]:
         assert run == out / "statement/refute/search" and lean.up is project and jobs == 3
+        assert len(target_set.targets) == 1
         (run / "recheck.tsv").write_text(f"k\t{replayed}\tnone\n" if replayed is not None else "")
         return [("k", replayed, "none")] if replayed is not None else []
 

@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXTURES, STAGE0_ELAN, lake_build
+from conftest import FIXTURES, STAGE0_ELAN, lake_build, recheck_published
 from refuto.checks import published_guards, statement_separate
-from refuto.kernel.lean import Lean
 from refuto.kernel.project import open_project
 from refuto.release import bindings, published
 from refuto.release.edits import Guard, GuardChoice, GuardDomain
@@ -200,8 +199,7 @@ def test_guards_beyond_nat_compile_search_and_replay(tmp_path: Path) -> None:
     # Each certificate replays against the edit's overlay alone.
     for rid, record in records.items():
         if record.separations:
-            edit_dir = out / "edits" / rid
-            rows = loop.recheck(edit_dir / "fuzz", Lean(up, out / "replay-cache"), edit_dir / "overlay", 1)
+            rows = recheck_published(ref, release, up, out, rid)
             assert {r[1] for r in rows} == {"refuted"}, rid
     print("attempts:", sorted(by_id))
     print("statuses:", sorted((r.id, r.status, len(r.separations)) for r in result.records))

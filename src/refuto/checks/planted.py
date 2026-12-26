@@ -148,7 +148,7 @@ def edit_row(p: Planted, e: Edit, earlier: dict[str, str]) -> PlantedRow:
         summary = loop.run(p.ts, fuzz_dir, p.budget, batch_size=p.batch_size, jobs=p.jobs, seed=p.seed,
                            heartbeats=p.heartbeats, random_arm=p.random_arm, strong_steps=p.strong_steps, info=p.info,
                            overlay=overlay, lean=p.lean, sigs=sigs, strategy=strategy)
-        loop.recheck(fuzz_dir, p.lean, overlay, p.jobs)
+        loop.recheck(fuzz_dir, p.lean, overlay, p.jobs, target_set=p.ts, sigs=sigs)
         found = loop.confirmed_findings(fuzz_dir)
         status = "detected" if found else "undetected"
         if isinstance(p.up, Upstream):

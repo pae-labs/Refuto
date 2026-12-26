@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import scripted_agent
-from conftest import FIXTURES, STAGE0_ELAN, lake_build
+from conftest import FIXTURES, STAGE0_ELAN, lake_build, recheck_published
 from refuto.checks import abstraction, guard_plan, published_guards, statement_separate
 from refuto.kernel import targets
 from refuto.kernel.choice import Choice
@@ -416,8 +416,7 @@ def test_a_planned_point_separates_a_true_reading_unless_a_retained_lemma_forbid
     assert reject.status == "survivor", reject.detail
     assert reject.separations and all(dict(json.loads(f.assignment or "[]"))["p"] == "17:ℤ" and f.guard_in_object
                                       for f in reject.separations)
-    edit = tmp_path / "planned" / "edits" / reject.id
-    rows = loop.recheck(edit / "fuzz", Lean(up, tmp_path / "replay"), edit / "overlay", 1)
+    rows = recheck_published(ref, release, up, tmp_path / "planned", reject.id)
     assert {r[1] for r in rows} == {"refuted"}
 
     retained = open_project(_fixture(tmp_path, retained=True), "fixture", elan=STAGE0_ELAN)

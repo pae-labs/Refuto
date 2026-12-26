@@ -2,7 +2,7 @@ import itertools
 import json
 import os
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,7 +166,7 @@ def test_loop_refutes_the_false_claims_only(tmp_path: Path) -> None:
     found = {line.split("\t")[0] for line in (run_dir / "findings.tsv").read_text().splitlines()}
     assert found == {"Claims/small", "Claims/rel_symm"}
     assert summary.found == 2
-    assert {status for _, status, _ in loop.recheck(run_dir, lean)} == {"refuted"}
+    assert {status for _, status, _ in loop.recheck(run_dir, lean, target_set=ts)} == {"refuted"}
 
 
 @pytest.mark.lean
@@ -184,7 +184,7 @@ def test_derived_generators_help_refute_false_claims_and_every_certificate_repla
     assert {r["detail"] for r in records if r["status"] == "error"} <= {
         "Lean reported an error inside the refuting candidate"}
     assert summary.errors == sum(r["status"] == "error" for r in records)
-    assert {status for _, status, _ in loop.recheck(run_dir, lean)} == {"refuted"}
+    assert {status for _, status, _ in loop.recheck(run_dir, lean, target_set=ts)} == {"refuted"}
     bounds = {b.target: b for b in loop.Bounds.model_validate_json((run_dir / loop.BOUNDS).read_text()).targets}
     # `ok` has 4 × 2 candidates; `decide` proves the statement at each, so its bound is a fact.
     assert (bounds["Derived/ok"].ended, bounds["Derived/ok"].complete, bounds["Derived/ok"].decided) == (
@@ -204,7 +204,7 @@ def test_a_statement_with_a_repeated_binder_name_is_refuted(tmp_path: Path) -> N
     # false at its objects is rejected before Lean.
     records = [json.loads(line) for line in (run_dir / "seen.jsonl").read_text().splitlines()]
     assert summary.unelaborated == 0 and {r["status"] for r in records} <= {"refuted", "not-refuted", "rejected"}
-    assert {status for _, status, _ in loop.recheck(run_dir, lean)} == {"refuted"}
+    assert {status for _, status, _ in loop.recheck(run_dir, lean, target_set=ts)} == {"refuted"}
     bounds = {b.target: b for b in loop.Bounds.model_validate_json((run_dir / loop.BOUNDS).read_text()).targets}
     assert bounds["RepeatedNames/repeated_true"].decided == "decide"
 
@@ -223,7 +223,7 @@ def test_candidates_that_used_to_fail_to_elaborate_or_to_be_settled_are_judged(t
                                                   "class_hypothesis", "function_property", "unfold_needed")}
     records = [json.loads(line) for line in (run_dir / "seen.jsonl").read_text().splitlines()]
     assert summary.unelaborated == 0 and {r["status"] for r in records} <= {"refuted", "not-refuted"}
-    assert {status for _, status, _ in loop.recheck(run_dir, lean)} == {"refuted"}
+    assert {status for _, status, _ in loop.recheck(run_dir, lean, target_set=ts)} == {"refuted"}
 
 
 @pytest.mark.lean
@@ -240,7 +240,7 @@ def test_a_binder_a_hypothesis_defines_takes_its_value_and_the_hypothesis_is_pro
     errors = [m for p in (run_dir / "jobs").glob("*/lean.log")
               for messages in loop.error_messages(p.read_text()).values() for m in messages]
     assert not [m for m in errors if m.startswith(render.NOT_PROVED_MESSAGE)]
-    assert {status for _, status, _ in loop.recheck(run_dir, lean)} == {"refuted"}
+    assert {status for _, status, _ in loop.recheck(run_dir, lean, target_set=ts)} == {"refuted"}
 
 
 @pytest.mark.lean
@@ -643,15 +643,130 @@ def test_an_incomplete_kernel_report_does_not_record_a_batch(tmp_path: Path) -> 
     assert (tmp_path / "seen.jsonl").read_text() == ""
 
 
-def test_recheck_distinguishes_invocation_failures_from_timeouts(tmp_path: Path) -> None:
-    (tmp_path / "findings").mkdir()
-    (tmp_path / "findings" / "k1.lean").write_text("-- a certificate\n")
-    for runner in (FixedLean(127), FixedLean(1, "failed import")):
-        with pytest.raises(LeanInvocationError) as failed:
-            loop.recheck(tmp_path, runner, jobs=1)
-        assert "lean.log" in str(failed.value)
+class CertificateLean:
+    """Stands in for the two steps of a certificate check: `extract` leaves `proof`, `verify` writes the verdict it
+    was asked for with the nonce of its command. A step in `results` ends as given there instead."""
+
+    def __init__(self, results: dict[str, LeanResult] | None = None, *, status: str = "accepted",
+                 axioms: tuple[str, ...] = ("propext",), nonce: str | None = None,
+                 leave: Callable[[Path], None] = lambda job: None) -> None:
+        self.results, self.status, self.axioms, self.nonce, self.leave = results or {}, status, axioms, nonce, leave
+        self.jobs: list[tuple[Path, str]] = []
+
+    def run(self, job: Path, text: str, overlay: Path | None = None, timeout: float = 900) -> LeanResult:
+        self.jobs.append((job, text))
+        job.mkdir(parents=True, exist_ok=True)
+        if job.name == "extract":
+            (job / "proof.json").write_text('{"nodes":[["nat",0]]}')
+            self.leave(job)
+            return self.results.get("extract", LeanResult("", 0, 0.0))
+        assert job.name == "verify" and (job / "proof.json").read_text() == '{"nodes":[["nat",0]]}'
+        [command] = [line for line in text.splitlines() if line.startswith("#refuto_replay_verify ")]
+        *_, nonce = command.split(" ")
+        (job / "verified.json").write_text(json.dumps({
+            "nonce": self.nonce if self.nonce is not None else json.loads(nonce), "status": self.status,
+            "detail": "the kernel says no" if self.status == "rejected" else "", "axioms": list(self.axioms)}))
+        return self.results.get("verify", LeanResult(reports(candidates(text), "propext"), 0, 0.0))
+
+
+def recorded_run(run_dir: Path) -> tuple[TargetSet, dict[str, Signature], str]:
+    """A run directory with one certificate, at the numeral 3, as a search writes it; its targets, signatures and
+    the certificate's key."""
+    ts, sigs = one_numeral_target()
+    [target] = ts.targets
+    sig = sigs[target.const]
+    key = "ab" * 32
+    name = render.candidate_name(key)
+    text = render.render_candidate(ts, target, sig, [(sig.binders[0], Choice("(3 : ℕ)", "3:ℕ"))], key, 1000, False)
+    (run_dir / "findings").mkdir()
+    (run_dir / "findings" / f"{key}.lean").write_text(render.render_batch(ts, [(target, name, text)]))
+    (run_dir / "findings.tsv").write_text(f'{target.id}\t{key}\t0.1\t1\tfirst\t[["n", "3:ℕ"]]\n')
+    return ts, sigs, key
+
+
+@pytest.mark.parametrize("step", ["extract", "verify"])
+def test_recheck_raises_when_lean_did_not_run_and_reports_a_timeout(tmp_path: Path, step: str) -> None:
+    ts, sigs, key = recorded_run(tmp_path)
+    for code in (125, 127):
+        with pytest.raises(LeanInvocationError, match="lean.log"):
+            loop.recheck(tmp_path, CertificateLean({step: LeanResult("runtime failed", code, 0.0)}), jobs=1,
+                         target_set=ts, sigs=sigs)
         assert not (tmp_path / "recheck.tsv").exists()
-    assert loop.recheck(tmp_path, FixedLean(124), jobs=1) == [("k1", "error", "standalone Lean exited 124")]
+    [(_, status, detail)] = loop.recheck(tmp_path, CertificateLean({step: LeanResult("", 124, 0.0)}), jobs=1,
+                                         target_set=ts, sigs=sigs)
+    assert status == "error" and "timed out after" in detail and "(exit 124)" in detail
+    [(_, status, detail)] = loop.recheck(tmp_path, CertificateLean({step: LeanResult("", 137, 0.0)}), jobs=1,
+                                         target_set=ts, sigs=sigs)
+    assert status == "error" and "was killed (exit 137)" in detail
+
+
+def test_recheck_names_the_first_error_of_a_rejection(tmp_path: Path) -> None:
+    ts, sigs, _ = recorded_run(tmp_path)
+    failed = CertificateLean({"extract": LeanResult("/job/Batch.lean:9:2: error: unknown tactic\n", 1, 0.0)})
+    [(_, status, detail)] = loop.recheck(tmp_path, failed, jobs=1, target_set=ts, sigs=sigs)
+    assert status == "error" and "unknown tactic" in detail and "\n" not in detail
+    [(_, status, detail)] = loop.recheck(tmp_path, CertificateLean(status="rejected"), jobs=1, target_set=ts,
+                                         sigs=sigs)
+    assert (status, detail) == ("error", "certificate verification failed: the kernel says no")
+
+
+def test_recheck_needs_the_verdict_of_its_own_invocation(tmp_path: Path) -> None:
+    ts, sigs, _ = recorded_run(tmp_path)
+    for lean, reason in ((CertificateLean(nonce="00" * 16), "not of this invocation"),
+                         (CertificateLean(axioms=()), "differs from the verdict")):
+        [(_, status, detail)] = loop.recheck(tmp_path, lean, jobs=1, target_set=ts, sigs=sigs)
+        assert status == "error" and reason in detail
+
+
+def test_recheck_follows_no_link_a_certificate_leaves(tmp_path: Path) -> None:
+    """Neither a link for `proof.json` out of the job, nor a pipe there, is read; and nothing the first step leaves is
+    in the directory of the second."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    ts, sigs, _ = recorded_run(run_dir)
+    secret = tmp_path / "secret.json"
+    secret.write_text('{"nodes":[["nat",0]]}')
+
+    def link(job: Path) -> None:
+        (job / "proof.json").unlink()
+        (job / "proof.json").symlink_to(secret)
+
+    def pipe(job: Path) -> None:
+        (job / "proof.json").unlink()
+        os.mkfifo(job / "proof.json")
+
+    for leave in (link, pipe):
+        lean = CertificateLean(leave=leave)
+        [(_, status, detail)] = loop.recheck(run_dir, lean, jobs=1, target_set=ts, sigs=sigs)
+        assert status == "error" and "not a regular file" in detail
+        assert [job.name for job, _ in lean.jobs] == ["extract"]
+    # Links left in OUT by an earlier replay, or shipped with the run, are not written through.
+    for step in ("extract", "verify"):
+        old = run_dir / "recheck" / render.candidate_name("ab" * 32) / step
+        old.mkdir(parents=True)
+        for name in ("proof.json", "lean.log", "Batch.lean"):
+            (old / name).symlink_to(secret)
+    (run_dir / "recheck.tsv").unlink()
+    (run_dir / "recheck.tsv").symlink_to(secret)
+    lean = CertificateLean()
+    assert [row[1] for row in loop.recheck(run_dir, lean, jobs=1, target_set=ts, sigs=sigs)] == ["refuted"]
+    assert secret.read_text() == '{"nodes":[["nat",0]]}'
+    assert all(not job.is_relative_to(run_dir) and not job.exists() for job, _ in lean.jobs)
+    assert (run_dir / "recheck.tsv").is_file() and not (run_dir / "recheck.tsv").is_symlink()
+
+
+def test_recheck_checks_the_recorded_assignment(tmp_path: Path) -> None:
+    ts, sigs, key = recorded_run(tmp_path)
+    assert loop.recheck(tmp_path, CertificateLean(), jobs=1, target_set=ts, sigs=sigs) == [(key, "refuted", "propext")]
+    assert loop.assignment_checks(tmp_path) == {key: "rebuilt"}
+    ledger = tmp_path / "findings.tsv"
+    ledger.write_text(ledger.read_text().replace("3:ℕ", "4:ℕ"))
+    [(_, status, detail)] = loop.recheck(tmp_path, CertificateLean(), jobs=1, target_set=ts, sigs=sigs)
+    assert status == "error" and "not the candidate of its recorded assignment" in detail
+    # The candidates of another version's search cannot be rendered: the refutation is checked, and the row says so.
+    assert [row[1] for row in loop.recheck(tmp_path, CertificateLean(), jobs=1, target_set=ts, sigs=sigs,
+                                           same_version=False)] == ["refuted"]
+    assert loop.assignment_checks(tmp_path) == {key: "other-version"}
 
 
 def test_a_run_directory_holds_one_run(tmp_path: Path) -> None:
@@ -722,7 +837,7 @@ def test_a_finished_run_has_every_record_of_its_finding(tmp_path: Path) -> None:
     [record] = [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
     assert record["status"] == "refuted"
     assert [path.stem for path in (tmp_path / "findings").iterdir()] == [record["key"]]
-    loop.recheck(tmp_path, RefutingLean(), jobs=1)
+    loop.recheck(tmp_path, CertificateLean(), jobs=1, target_set=ts, sigs=sigs)
     [row] = loop.confirmed_findings(tmp_path)
     assert row[:2] == ["Claims/add_zero'", record["key"]] and row[4] == "first"
 
@@ -790,3 +905,27 @@ def test_a_certificate_stops_only_its_target_in_stop_after_certificate_mode_alon
     with pytest.raises(ValueError, match="stop-after-certificate"):
         loop.run(ts, tmp_path, loop.Budget(iterations=1), jobs=1, lean=FakeLean(), sigs=sigs,
                  certificate_stops="target")
+
+
+def test_recheck_checks_the_frame_and_verifies_in_two_steps(tmp_path: Path) -> None:
+    ts, sigs, key = recorded_run(tmp_path)
+    [target] = ts.targets
+    name = render.candidate_name(key)
+    certificate = tmp_path / "findings" / f"{key}.lean"
+    body = render.candidate_text(ts, target, name, certificate.read_text())
+    lean = CertificateLean()
+    assert loop.recheck(tmp_path, lean, jobs=1, target_set=ts, sigs=sigs) == [(key, "refuted", "propext")]
+    [(extract, first), (verify, second)] = lean.jobs
+    assert (extract.name, verify.name) == ("extract", "verify")
+    assert f"#refuto_replay_capture {name}" in first
+    assert f"#refuto_replay_verify {name} {target.source} " in second and body not in second
+
+    # A tampered frame, and a certificate missing from findings.tsv, fail before Lean runs.
+    lean = CertificateLean()
+    certificate.write_text(f"import Lean\ntheorem {name} : True := trivial\n")
+    [(bad, status, detail)] = loop.recheck(tmp_path, lean, jobs=1, target_set=ts, sigs=sigs)
+    assert (bad, status) == (key, "error") and "not the certificate" in detail
+    (tmp_path / "findings.tsv").write_text("")
+    [(_, status, detail)] = loop.recheck(tmp_path, lean, jobs=1, target_set=ts, sigs=sigs)
+    assert status == "error" and "not recorded in findings.tsv" in detail
+    assert not lean.jobs

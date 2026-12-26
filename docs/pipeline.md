@@ -161,7 +161,7 @@ The unedited `identity` run must search the reference and find nothing. The audi
 
 Otherwise a finished audit exits 0, whether or not edits were detected. This includes edits whose search got no verdict, so look for `search-incomplete` rows before counting an edit as undetected. `refuto result` gives the same exit code for the run. If an error stops the audit before it writes `report.json`, the audit fails with that error and `refuto result` refuses the directory with exit 2.
 
-The rows are in `definitions/<recipe-name>/planted.tsv` and `statement/separate/<recipe-name>/separation.json`. `--max-total-time` (default 15m) and `--iterations` apply to each edit in each step, so an audit of both steps can take about twice as long as one step. `refuto replay` rechecks the recorded refutations.
+The rows are in `definitions/<recipe-name>/planted.tsv` and `statement/separate/<recipe-name>/separation.json`. `--max-total-time` (default 15m) and `--iterations` apply to each edit in each step, so an audit of both steps can take about twice as long as one step. `refuto replay` compiles each edit again from the saved recipe and rechecks the recorded refutations ([Replay](#replay)).
 
 ### Compiling stale modules
 
@@ -229,6 +229,31 @@ The `decided` field describes the evidence for candidates within that bound. Wit
 ## Replay
 
 `refuto replay ../run` reconstructs the goals and checks certificates. Compare the expected, checked, failed and unsupported counts. A zero replay exit can include unsupported evidence. A changed build invalidates the comparison. `refuto result` reads existing records without rerunning Lean.
+
+### What the replay of a search certificate shows
+
+A certificate of the mechanical search is a Lean file, `findings/<key>.lean`, and replay treats it as untrusted code. For each one it does the following:
+
+1. It rebuilds the claim from the saved reference and requires the certificate to have exactly the rendered imports, reference and closing report.
+2. It runs the certificate once in the sandbox, in a fresh temporary directory outside the run, and takes only the proof term it leaves.
+3. It checks that term in a second Lean process, which runs none of the certificate's code. The kernel must accept it as a proof of the negated claim, from the three standard axioms only. Lean's exit status, its report and a verdict file with a random number of this check must agree.
+4. It renders the candidate again from the assignment in `findings.tsv` (or `separation.json`) and requires the certificate's theorem to be that text.
+
+A failed check gives the first Lean error as the reason. A timeout is reported as a timeout. If the sandbox itself fails, replay stops with an error, because that says nothing about the certificate.
+
+So a confirmed certificate proves the claim false. Step 4 adds that the claim is false at the recorded objects. `assignments.tsv`, beside `recheck.tsv`, says how far step 4 went, and replay prints how many certificates were not fully compared:
+
+| Value | What was compared |
+| --- | --- |
+| `rebuilt` | The whole theorem equals the candidate of the recorded assignment. Only the time limits are read from the certificate. |
+| `object-not-rebuilt` | The same, except for an object that a bounded lookup in the catalog did not find. The certificate does pass one term for that binder. That the term is the recorded object is not checked. |
+| `other-version` | Another version of Refuto, or other search settings, made the candidate, and its text differs from what this version renders. The refutation is checked. The recorded assignment is not. |
+
+A certificate that differs from its recorded assignment in any other way is rejected.
+
+No refutation at an edit is accepted from the build output the run left. Replay applies each edit to a fresh copy of the sources and compiles it again, from the saved recipe for a planted audit. `refuto replay RUN TARGET_SET --overlay DIR` is the exception: it uses the directory you give.
+
+Replay trusts its inputs that state the claims: the saved references, plan and recipe in the run directory, the project's sources and build, and the Lean toolchain. A reference can run Lean code when it is read. Review these files before you replay a run from someone else.
 
 ### Replaying an export offline
 

@@ -88,7 +88,7 @@ def test_project_planted_proof_check_cannot_change_the_search_overlay(
     summary = loop.Summary(target_set="Reference", iterations=1, checked=1, rounds=1, errors=0, unfinished=0,
                            seconds=0, targets=1, with_signature=1, found=0, stalled=0)
     monkeypatch.setattr(loop, "run", lambda *a, **kw: summary)
-    monkeypatch.setattr(loop, "recheck", lambda *_: None)
+    monkeypatch.setattr(loop, "recheck", lambda *_, **__: None)
     monkeypatch.setattr(loop, "confirmed_findings", lambda *_: [])
     out = tmp_path / "out"
     assert planted.run(spec, project, oracle, out, loop.Budget(iterations=1), which="none",
@@ -135,7 +135,7 @@ def test_only_a_guarded_edit_of_a_guided_run_gets_the_guided_strategy(
     monkeypatch.setattr(planted.guided_search, "guided", lambda guard, seed: (guard, seed))
     monkeypatch.setattr(loop, "signatures", signatures)
     monkeypatch.setattr(loop, "run", search)
-    monkeypatch.setattr(loop, "recheck", lambda *_: None)
+    monkeypatch.setattr(loop, "recheck", lambda *_, **__: None)
     monkeypatch.setattr(loop, "confirmed_findings", lambda *_: [])
     assert planted.run(spec, project, oracle, tmp_path / "out", loop.Budget(iterations=1), selected=edits,
                        guided=guided, seed=7) == 0

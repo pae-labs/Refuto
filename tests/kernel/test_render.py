@@ -4,8 +4,8 @@ from conftest import fixture_project
 
 from refuto.kernel.choice import PROVE, Choice
 from refuto.kernel.render import (
-    CORE_CLOSE, NOT_PROVED, NOT_REFUTED, OBJECTS, STEP, candidate_name, objects_line, proved_instance, render_batch,
-    render_candidate, render_holds, version,
+    CORE_CLOSE, NOT_PROVED, NOT_REFUTED, OBJECTS, PROOF_EXPR, STEP, candidate_name, objects_line, proved_instance,
+    render_batch, render_candidate, render_candidate_extract, render_candidate_verify, render_holds, version,
 )
 from refuto.kernel.targets import Binder, FixedType, Signature, SortType, Target, TargetSet, UnknownType
 
@@ -178,6 +178,37 @@ def test_batch_has_imports_step_blocks_queries():
 
 def test_version_is_stable():
     assert version() == version() and len(version()) == 64
+
+
+def test_replay_extract_and_verify_check_frame_and_dedupe_expr_helper():
+    ts = tset()
+    target = ts.targets[0]
+    name = candidate_name("ef" * 32)
+    body = f"theorem {name} : (type_of% @X.c) → False := by sorry\n"
+    cert = render_batch(ts, [(target, name, body)])
+
+    extract = render_candidate_extract(ts, target, name, cert)
+    assert f"#refuto_replay_capture {name}\n{body}\n#refuto_replay_end\n" in extract
+    assert extract.count("namespace Refuto.Checker") == 1
+
+    verify = render_candidate_verify(ts, target, name, "ab12")
+    assert f"#refuto_replay_verify {name} X.c \"ab12\"\n#print axioms {name}\n" in verify
+    assert body not in verify and verify.count("namespace Refuto.Checker") == 1
+
+    # Reject a tampered reference block or a body attempting to break out of the capture block.
+    with pytest.raises(ValueError, match="not the certificate"):
+        render_candidate_extract(ts, target, name, cert.replace("theorem c : True", "theorem c : False"))
+    escaped = render_batch(ts, [(target, name, body + "#refuto_replay_end\n")])
+    with pytest.raises(ValueError, match="reserved replay delimiter"):
+        render_candidate_extract(ts, target, name, escaped)
+
+    # Frozen-reading blocks already inline ProofExpr.lean; replay must not duplicate `Refuto.Checker`.
+    frozen_ts = TargetSet("t", "openai-math", ["Mathlib"],
+                          {"b": "namespace X\ntheorem c : True := sorry\nend X\n", "frozen": PROOF_EXPR.read_text()},
+                          [Target("t/c", "X.c", "b", ("frozen",))])
+    frozen_cert = render_batch(frozen_ts, [(frozen_ts.targets[0], name, body)])
+    assert render_candidate_extract(frozen_ts, frozen_ts.targets[0], name, frozen_cert).count("namespace Refuto.Checker") == 1
+    assert render_candidate_verify(frozen_ts, frozen_ts.targets[0], name, "ab12").count("namespace Refuto.Checker") == 1
 
 
 @pytest.mark.lean

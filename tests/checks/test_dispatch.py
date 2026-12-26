@@ -161,4 +161,4 @@ def test_readings_of_whole_statement_claims_are_searched_and_replay(tmp_path: Pa
     found = {line.split("\t")[0] for line in (run / "findings.tsv").read_text().splitlines()}
     # The claims themselves are one check each and none is refuted; two readings fail at a numeral.
     assert found == {"WholeStatement/wrong_reading.reading", "WholeStatement/flipped.reading"}
-    assert {status for _, status, _ in loop.recheck(run, lean)} == {"refuted"}
+    assert {status for _, status, _ in loop.recheck(run, lean, target_set=ts)} == {"refuted"}

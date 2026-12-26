@@ -291,11 +291,15 @@ def recheck(
     overlay: Annotated[Path | None, typer.Option()] = None,
     jobs: Jobs = 8,
 ) -> int:
-    """Replay certificates from an earlier run."""
+    """Replay certificates from an earlier run against the claims of its TARGET_SET."""
     ts = common.campaigns(ctx).target_set(spec)
-    rows = loop.recheck(run_dir, Lean(load_upstream(ts.upstream), run_dir / "cache"), overlay, jobs)
+    rows = loop.recheck(run_dir, Lean(load_upstream(ts.upstream), run_dir / "cache"), overlay, jobs, target_set=ts,
+                        same_version=loop.same_version(run_dir, ts))
     bad = [row for row in rows if row[1] != "refuted"]
     print(f"{len(rows)} certificates, {len(bad)} not confirmed")
+    if partial := {key: check for key, check in loop.assignment_checks(run_dir).items() if check != "rebuilt"}:
+        print(f"{len(partial)} confirmed refutations were not fully compared with their recorded assignments; "
+              f"see {run_dir / loop.ASSIGNMENTS}")
     try:
         loop.confirmed_findings(run_dir)
     except ValueError as err:
